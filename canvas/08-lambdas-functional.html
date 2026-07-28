@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lambdas, Functional Interfaces &amp; Optional — Interview Canvas #08</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Lambdas, Functional Interfaces &amp; Optional</h1>
+    <div class="sub">The Java 8 toolkit — behaviour as data. Lambda syntax &amp; capture, the core functional interfaces &amp; their composition, method references, safe <code>Optional</code>, and the immutable <code>java.time</code> API.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 2 · Java 8</span>
+      <span class="badge">Core Java</span>
+      <span class="badge">Java 21-safe</span>
+      <span class="badge">8 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Lambda syntax &amp; capture</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Functional interfaces</span>
+      <span><i class="dot" style="background:var(--old)"></i> Method references</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Optional</span>
+      <span><i class="dot" style="background:var(--stack)"></i> java.time DateTime</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — a lambda is just a SAM implementation</h2><span class="tag">Mental model</span></div>
+    <div class="flow">
+      <div class="step surv"><div class="box">Functional interface</div><small>exactly <b>1</b> abstract method (SAM)</small></div>
+      <div class="step eden"><div class="box">Target type</div><small>compiler infers which SAM you mean</small></div>
+      <div class="step eden"><div class="box">Lambda body</div><small><code>(a,b) -&gt; a+b</code> supplies the method</small></div>
+      <div class="step old"><div class="box">Method ref</div><small>shorthand when body just calls one method</small></div>
+      <div class="step meta"><div class="box">Compose / chain</div><small><code>and · andThen · map</code>…</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> A lambda is a compact way to implement the single abstract method of a <b>functional interface</b>; the compiler needs a <b>target type</b> to know which interface, a <b>method reference</b> is a lambda whose body is just one existing method call, and <code>Optional</code> / <code>java.time</code> are the Java-8 libraries that lean hardest on all of this.</div>
+    <div class="run">→ Everything below is grounded in <code>interview.level2_java8.*</code> — see the file map in section H.</div>
+  </section>
+
+  <!-- ===================== B · LAMBDA SYNTAX & CAPTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Lambda syntax &amp; variable capture</h2><span class="tag">eden · syntax</span></div>
+    <div class="grid g3">
+      <div class="card" style="border-top:3px solid var(--eden)">
+        <div class="kicker">Anonymous class → lambda</div>
+        <h3>Same thing, less noise</h3>
+        <p>A lambda replaces an anonymous class that implements a single-method interface. Type of the params is inferred from the target.</p>
+        <p class="muted">Runnable, Comparator, MyFunction — all SAM types.</p>
+      </div>
+      <div class="card" style="border-top:3px solid var(--eden)">
+        <div class="kicker">Body forms</div>
+        <h3>Expression vs block</h3>
+        <p><code>x -&gt; x+1</code> (implicit return) vs <code>x -&gt; { return x+1; }</code> (block needs explicit <code>return</code> + <code>;</code>).</p>
+        <p class="muted">Zero params: <code>() -&gt; ...</code>. One param: parens optional.</p>
+      </div>
+      <div class="card" style="border-top:3px solid var(--eden)">
+        <div class="kicker">Capture rule</div>
+        <h3>Effectively final</h3>
+        <p>A lambda may read local variables only if they are <b>final or effectively final</b> (never reassigned).</p>
+        <p class="muted">It captures the <i>value</i> of locals, but the <i>reference</i> for fields/objects.</p>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <pre class="code"><span class="cm">// LambdaExpression_Example.java — anonymous vs lambda</span>
+<span class="ty">Runnable</span> r = <span class="kw">new</span> <span class="ty">Runnable</span>() {          <span class="cm">// old way</span>
+    <span class="kw">public void</span> run() { System.out.println(<span class="st">"Hello"</span>); }
+};
+<span class="ty">Runnable</span> r1 = () -&gt; System.out.println(<span class="st">"Hello Lambda"</span>);
+
+<span class="cm">// MyFunction is a custom SAM: int add(int,int)</span>
+<span class="ty">MyFunction</span> addFn = (a, b) -&gt; a + b;
+System.out.println(addFn.add(<span class="ty">2</span>, <span class="ty">2</span>));           <span class="cm">// 4</span>
+
+<span class="cm">// Built-in Function&lt;T,R&gt;: R apply(T)</span>
+<span class="ty">Function</span>&lt;<span class="ty">Integer</span>,<span class="ty">String</span>&gt; f = t -&gt; <span class="st">"output:"</span> + t;
+System.out.println(f.apply(<span class="ty">27</span>));                 <span class="cm">// output:27</span></pre>
+      <div>
+        <div class="callout"><b>Gotcha — <code>this</code> differs.</b> In an <b>anonymous class</b>, <code>this</code> is the anonymous instance. In a <b>lambda</b>, <code>this</code> is the <i>enclosing</i> instance — lambdas have no identity of their own.</div>
+        <div class="callout"><b>Gotcha — no new scope.</b> A lambda shares the enclosing scope, so you <b>cannot</b> re-declare a local with the same name as one already in scope (an anonymous class can).</div>
+        <div class="callout tip"><b>Why "effectively final"?</b> Captured locals live on the stack; the lambda may outlive the method. Java copies the value, so it forbids mutation to avoid two diverging copies.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== C · CORE FUNCTIONAL INTERFACES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>The core functional interfaces</h2><span class="tag">surv · java.util.function</span></div>
+    <p class="muted" style="margin-top:0"><b>Q2. What is a functional interface?</b> An interface with <b>exactly one abstract method</b> (SAM). It may have any number of <code>default</code>/<code>static</code> methods. <code>@FunctionalInterface</code> is optional but makes the one-method rule a compile error if broken.</p>
+    <table>
+      <thead><tr><th>Interface</th><th>Abstract method</th><th>Shape</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td><code>Predicate&lt;T&gt;</code></td><td><code>boolean test(T)</code></td><td>T → boolean</td><td>filtering / conditions</td></tr>
+        <tr><td><code>Function&lt;T,R&gt;</code></td><td><code>R apply(T)</code></td><td>T → R</td><td>mapping / transform</td></tr>
+        <tr><td><code>Consumer&lt;T&gt;</code></td><td><code>void accept(T)</code></td><td>T → void</td><td>side effect (print, save)</td></tr>
+        <tr><td><code>Supplier&lt;T&gt;</code></td><td><code>T get()</code></td><td>() → T</td><td>lazy / factory</td></tr>
+        <tr><td><code>BiFunction&lt;T,U,R&gt;</code></td><td><code>R apply(T,U)</code></td><td>(T,U) → R</td><td>two-arg transform</td></tr>
+        <tr><td><code>UnaryOperator&lt;T&gt;</code></td><td><code>T apply(T)</code></td><td>T → T</td><td>same-type transform (extends Function)</td></tr>
+        <tr><td><code>BinaryOperator&lt;T&gt;</code></td><td><code>T apply(T,T)</code></td><td>(T,T) → T</td><td>reduce / combine (extends BiFunction)</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <pre class="code"><span class="cm">// FunctionalInterfaceDefinition.java — custom SAM</span>
+<span class="kw">@FunctionalInterface</span>
+<span class="kw">interface</span> <span class="ty">MathOperation</span> {
+    <span class="kw">int</span> operate(<span class="kw">int</span> a, <span class="kw">int</span> b);        <span class="cm">// the ONE abstract</span>
+    <span class="kw">default</span> <span class="ty">MathOperation</span> andThen(<span class="ty">MathOperation</span> after) { <span class="cm">// ok</span>
+        <span class="kw">return</span> (a, b) -&gt; after.operate(<span class="kw">this</span>.operate(a,b), <span class="ty">0</span>);
+    }
+    <span class="kw">static</span> <span class="ty">MathOperation</span> add() { <span class="kw">return</span> (a,b) -&gt; a + b; } <span class="cm">// ok</span>
+}
+<span class="ty">MathOperation</span> mul = (a, b) -&gt; a * b;
+mul.operate(<span class="ty">5</span>, <span class="ty">3</span>);                          <span class="cm">// 15</span>
+
+<span class="cm">// SAM via inheritance — still ONE abstract total</span>
+<span class="kw">interface</span> <span class="ty">StringProcessor</span> <span class="kw">extends</span> <span class="ty">Function</span>&lt;<span class="ty">String</span>,<span class="ty">String</span>&gt; {}
+<span class="ty">StringProcessor</span> up = <span class="ty">String</span>::toUpperCase;   <span class="cm">// method ref</span></pre>
+      <div>
+        <div class="card" style="border-top:3px solid var(--survivor)">
+          <div class="kicker">Q — interface with default + static</div>
+          <h3>UPIPayment is a SAM too</h3>
+          <p>Repo's <code>UPIPayment</code> has one abstract method <code>doPayment</code> plus a <code>default getScratchCard()</code> and a <code>static datePatterns(..)</code> utility — proving default/static methods don't break the single-abstract-method rule.</p>
+          <p class="muted"><code>Paytm</code> calls <code>UPIPayment.super.getScratchCard()</code> to reach the default; <code>AmazonPay</code> just overrides <code>doPayment</code>.</p>
+        </div>
+        <div class="callout"><b>Gotcha:</b> two abstract methods → the <code>@FunctionalInterface</code> annotation makes it a <b>compile error</b>. Without the annotation it silently stops being usable as a lambda target.</div>
+        <div class="callout tip"><b>Also SAM:</b> <code>Runnable</code>, <code>Comparator&lt;T&gt;</code>, <code>Callable&lt;V&gt;</code> — all pre-date Java 8 yet work as lambda targets.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== D · COMPOSITION ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Composition — building complex behaviour from small pieces</h2><span class="tag">surv · Q19</span></div>
+    <p class="muted" style="margin-top:0"><b>Q19.</b> <code>Predicate</code> exposes <code>and</code> / <code>or</code> / <code>negate</code> (default methods) and the static <code>Predicate.not</code> (Java 11); <code>Function</code> exposes <code>compose</code> / <code>andThen</code>; <code>Consumer</code> exposes <code>andThen</code>. Combine simple lambdas instead of writing one giant one.</p>
+    <div class="grid g2">
+      <pre class="code"><span class="cm">// PredicateComposition.java</span>
+<span class="ty">Predicate</span>&lt;<span class="ty">Integer</span>&gt; isEven = n -&gt; n % <span class="ty">2</span> == <span class="ty">0</span>;
+<span class="ty">Predicate</span>&lt;<span class="ty">Integer</span>&gt; gt5   = n -&gt; n &gt; <span class="ty">5</span>;
+<span class="ty">Predicate</span>&lt;<span class="ty">Integer</span>&gt; lt15  = n -&gt; n &lt; <span class="ty">15</span>;
+
+nums.stream().filter(isEven.and(gt5).and(lt15))<span class="cm">// [6,8,10,12]</span>
+nums.stream().filter(isEven.negate())          <span class="cm">// odds</span>
+names.stream().filter(<span class="ty">Predicate</span>.not(<span class="ty">String</span>::isEmpty)) <span class="cm">// J11</span>
+
+<span class="cm">// Function order matters!</span>
+<span class="ty">Function</span>&lt;<span class="ty">Integer</span>,<span class="ty">Integer</span>&gt; dbl = n -&gt; n*<span class="ty">2</span>, add10 = n -&gt; n+<span class="ty">10</span>;
+dbl.andThen(add10).apply(<span class="ty">5</span>);    <span class="cm">// (5*2)+10 = 20</span>
+dbl.compose(add10).apply(<span class="ty">5</span>);    <span class="cm">// (5+10)*2 = 30</span></pre>
+      <div>
+        <table>
+          <thead><tr><th>Combinator</th><th>Runs first</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>f.andThen(g)</code></td><td><code>f</code></td><td>this THEN after — <code>g(f(x))</code></td></tr>
+            <tr><td><code>f.compose(g)</code></td><td><code>g</code></td><td>before THEN this — <code>f(g(x))</code></td></tr>
+            <tr><td><code>p.and(q)</code></td><td>both</td><td>logical AND (short-circuits)</td></tr>
+            <tr><td><code>p.or(q)</code></td><td>either</td><td>logical OR (short-circuits)</td></tr>
+            <tr><td><code>p.negate()</code></td><td>—</td><td>logical NOT</td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>Memory hook:</b> <code>andThen</code> = "and THEN do the next one" (left→right). <code>compose</code> = "composed of the argument first" (right→left, like math <code>f∘g</code>).</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · METHOD REFERENCES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>The 4 kinds of method reference</h2><span class="tag">old · <code>::</code></span></div>
+    <table>
+      <thead><tr><th>#</th><th>Kind</th><th>Syntax</th><th>Equivalent lambda</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Static method</td><td><code>MethodReference::printElement</code></td><td><code>n -&gt; MethodReference.printElement(n)</code></td></tr>
+        <tr><td>2</td><td>Instance method of a <b>particular</b> object</td><td><code>instance::printElement1</code></td><td><code>n -&gt; instance.printElement1(n)</code></td></tr>
+        <tr><td>3</td><td>Instance method of an <b>arbitrary</b> object of a type</td><td><code>String::toUpperCase</code></td><td><code>s -&gt; s.toUpperCase()</code></td></tr>
+        <tr><td>4</td><td>Constructor</td><td><code>ArrayList::new</code></td><td><code>() -&gt; new ArrayList&lt;&gt;()</code></td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <pre class="code"><span class="cm">// MethodReference.java — kinds 1 &amp; 2</span>
+<span class="ty">List</span>&lt;<span class="ty">Integer</span>&gt; nums = <span class="ty">Arrays</span>.asList(<span class="ty">1</span>,<span class="ty">10</span>,<span class="ty">6</span>,<span class="ty">9</span>,<span class="ty">4</span>,<span class="ty">3</span>,<span class="ty">2</span>,<span class="ty">5</span>,<span class="ty">7</span>);
+
+<span class="cm">// (1) STATIC method reference</span>
+nums.stream().sorted()
+    .forEach(<span class="ty">MethodReference</span>::printElement);
+
+<span class="cm">// (2) INSTANCE method of a specific object</span>
+<span class="ty">MethodReference</span> instance = <span class="kw">new</span> <span class="ty">MethodReference</span>();
+nums.stream().sorted()
+    .forEach(instance::printElement1);
+
+<span class="kw">private static void</span> printElement(<span class="kw">int</span> n)  { ... }
+<span class="kw">private void</span> printElement1(<span class="kw">int</span> n)        { ... }</pre>
+      <div>
+        <div class="card" style="border-top:3px solid var(--old)">
+          <div class="kicker">Kinds 2 vs 3 — the confusing pair</div>
+          <h3>Who is the receiver?</h3>
+          <p><b>Kind 2</b> <code>instance::m</code> — receiver is <i>fixed</i>; each stream element becomes an <b>argument</b>.</p>
+          <p><b>Kind 3</b> <code>String::toUpperCase</code> — each stream element <i>becomes the receiver</i> <code>s</code>, then <code>s.toUpperCase()</code> runs.</p>
+        </div>
+        <div class="callout tip"><b>When to use:</b> reach for a method reference only when the lambda body is <i>exactly</i> one method call with no extra work — otherwise a lambda is clearer.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== F · OPTIONAL ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Optional — do it right</h2><span class="tag">meta · Q11</span></div>
+    <p class="muted" style="margin-top:0"><b>Q11.</b> <code>Optional&lt;T&gt;</code> is a container that may or may not hold a <b>non-null</b> value — a way to make "might be absent" explicit in an API's return type and dodge <code>NullPointerException</code>.</p>
+    <div class="grid g3">
+      <div class="card" style="border-top:3px solid var(--meta)">
+        <div class="kicker">Create</div>
+        <h3>Three factories</h3>
+        <ul class="tight">
+          <li><code>Optional.empty()</code></li>
+          <li><code>Optional.of(v)</code> — NPE if <code>v==null</code></li>
+          <li><code>Optional.ofNullable(v)</code> — safe</li>
+        </ul>
+      </div>
+      <div class="card" style="border-top:3px solid var(--meta)">
+        <div class="kicker">Unwrap</div>
+        <h3>Prefer no-get</h3>
+        <ul class="tight">
+          <li><code>orElse(x)</code> · <code>orElseGet(sup)</code></li>
+          <li><code>orElseThrow(sup)</code></li>
+          <li><code>ifPresent(cons)</code></li>
+          <li><code>get()</code> — last resort</li>
+        </ul>
+      </div>
+      <div class="card" style="border-top:3px solid var(--meta)">
+        <div class="kicker">Transform</div>
+        <h3>Chain without ifs</h3>
+        <ul class="tight">
+          <li><code>map(fn)</code> — wraps result</li>
+          <li><code>flatMap(fn)</code> — fn already returns Optional</li>
+          <li><code>filter(pred)</code> — empty if fails</li>
+        </ul>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <pre class="code"><span class="cm">// OptionalBestPractices.java — orElse vs orElseGet</span>
+<span class="ty">Optional</span>&lt;<span class="ty">String</span>&gt; present = <span class="ty">Optional</span>.of(<span class="st">"Java"</span>);
+
+present.orElse(expensiveDefault());   <span class="cm">// ALWAYS runs default!</span>
+present.orElseGet(() -&gt; expensiveDefault()); <span class="cm">// lazy: skipped</span>
+
+<span class="cm">// map / filter</span>
+present.map(<span class="ty">String</span>::length).orElse(<span class="ty">0</span>);      <span class="cm">// 4</span>
+present.filter(s -&gt; s.length() &gt; <span class="ty">10</span>);         <span class="cm">// Optional.empty</span>
+
+<span class="cm">// flatMap chain: user -&gt; address -&gt; city</span>
+findUser(<span class="st">"karan"</span>)
+    .flatMap(<span class="ty">Svc</span>::findAddress)
+    .flatMap(<span class="ty">Svc</span>::findCity)
+    .orElse(<span class="st">"Unknown"</span>);
+
+empty.orElseThrow(() -&gt; <span class="kw">new</span> <span class="ty">RuntimeException</span>(<span class="st">"not found"</span>));</pre>
+      <div>
+        <div class="callout"><b>Anti-patterns (from the file header):</b>
+          <ul class="tight">
+            <li>❌ <code>opt.get()</code> without an <code>isPresent()</code> check</li>
+            <li>❌ <code>Optional</code> as a method <b>parameter</b></li>
+            <li>❌ <code>Optional</code> as a <b>class field</b> (not <code>Serializable</code>)</li>
+            <li>❌ <code>Optional.of(null)</code> → NPE</li>
+            <li>❌ <code>if (opt.isPresent()) return opt.get();</code> — use <code>orElse</code></li>
+          </ul>
+        </div>
+        <div class="callout tip"><b>orElse vs orElseGet:</b> <code>orElse(x)</code> evaluates <code>x</code> <i>eagerly</i> even when the value is present; <code>orElseGet(sup)</code> only calls the supplier when empty. Use <code>orElseGet</code> whenever the default is expensive or has side effects.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== G · JAVA.TIME ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>java.time — the immutable DateTime API</h2><span class="tag">stack · Q17 · JSR-310</span></div>
+    <div class="grid g2">
+      <table>
+        <thead><tr><th>Old (Date/Calendar)</th><th>New (java.time)</th></tr></thead>
+        <tbody>
+          <tr><td>❌ mutable, not thread-safe</td><td>✅ immutable, thread-safe</td></tr>
+          <tr><td>❌ month 0-based (Jan=0)</td><td>✅ month 1-based (Jan=1)</td></tr>
+          <tr><td>❌ year offset from 1900</td><td>✅ real year values</td></tr>
+          <tr><td>❌ no timezone in Date</td><td>✅ <code>ZonedDateTime</code></td></tr>
+          <tr><td>❌ <code>SimpleDateFormat</code> not thread-safe</td><td>✅ <code>DateTimeFormatter</code> thread-safe</td></tr>
+        </tbody>
+      </table>
+      <div>
+        <div class="memmap">
+          <div class="region">
+            <span class="rlabel">java.time classes — pick by what you need</span>
+            <div class="row">
+              <div class="zone stack"><b>LocalDate</b><br><small>date only<br>2024-03-15</small></div>
+              <div class="zone stack"><b>LocalTime</b><br><small>time only<br>14:30:00</small></div>
+            </div>
+            <div class="row">
+              <div class="zone stack"><b>LocalDateTime</b><br><small>date + time, no zone</small></div>
+              <div class="zone stack"><b>ZonedDateTime</b><br><small>+ ZoneId</small></div>
+            </div>
+            <div class="row">
+              <div class="zone meta"><b>Instant</b><br><small>epoch timestamp (machine)</small></div>
+            </div>
+            <div class="row">
+              <div class="zone surv"><b>Period</b><br><small>date-based: y / m / d</small></div>
+              <div class="zone surv"><b>Duration</b><br><small>time-based: h / m / s</small></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <pre class="code"><span class="cm">// DateTimeApiDemo.java — immutable arithmetic</span>
+<span class="ty">LocalDate</span> today = <span class="ty">LocalDate</span>.now();
+today.plusDays(<span class="ty">1</span>);            <span class="cm">// returns NEW object</span>
+today.getMonthValue();          <span class="cm">// 1-based!</span>
+today.isLeapYear();
+
+<span class="ty">LocalTime</span> meet = <span class="ty">LocalTime</span>.of(<span class="ty">14</span>,<span class="ty">30</span>).plusHours(<span class="ty">2</span>);
+<span class="ty">ZonedDateTime</span> ist = <span class="ty">ZonedDateTime</span>.now(<span class="ty">ZoneId</span>.of(<span class="st">"Asia/Kolkata"</span>));
+
+<span class="cm">// old Date -&gt; new API bridge</span>
+<span class="ty">Instant</span> i = <span class="kw">new</span> <span class="ty">Date</span>().toInstant();
+<span class="ty">LocalDateTime</span>.ofInstant(i, <span class="ty">ZoneId</span>.systemDefault());</pre>
+      <pre class="code"><span class="cm">// Period vs Duration vs ChronoUnit</span>
+<span class="ty">Period</span> p = <span class="ty">Period</span>.between(<span class="ty">LocalDate</span>.of(<span class="ty">2020</span>,<span class="ty">1</span>,<span class="ty">1</span>), today);
+p.getYears(); p.getMonths(); p.getDays();
+
+<span class="ty">Duration</span> d = <span class="ty">Duration</span>.between(
+    <span class="ty">LocalTime</span>.of(<span class="ty">9</span>,<span class="ty">0</span>), <span class="ty">LocalTime</span>.of(<span class="ty">17</span>,<span class="ty">30</span>));
+d.toHours();                    <span class="cm">// 8</span>
+
+<span class="ty">ChronoUnit</span>.DAYS.between(spec, today);
+
+<span class="cm">// formatter is thread-safe; adjusters snap dates</span>
+<span class="ty">DateTimeFormatter</span>.ofPattern(<span class="st">"dd-MMM-yyyy HH:mm"</span>);
+today.with(<span class="ty">TemporalAdjusters</span>.lastDayOfMonth());</pre>
+    </div>
+    <div class="callout"><b>Gotcha:</b> every mutating-looking call (<code>plusDays</code>, <code>with</code>, …) returns a <b>new</b> object — the receiver is unchanged. Ignoring the return value (<code>today.plusDays(1);</code> on its own line) is a silent bug.</div>
+  </section>
+
+  <!-- ===================== H · RUN IT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Run it — repo file map</h2><span class="tag">interview.level2_java8</span></div>
+    <div class="run">mvn compile&nbsp;&nbsp;·&nbsp;&nbsp;java --enable-preview -cp target/classes interview.level2_java8.&lt;pkg&gt;.&lt;Class&gt;</div>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package (interview.level2_java8.…)</th></tr></thead>
+      <tbody>
+        <tr><td>Anonymous class vs lambda, capture</td><td><code>LambdaExpression_Example</code></td><td><code>.lambda</code></td></tr>
+        <tr><td>Custom SAM used above</td><td><code>MyFunction</code></td><td><code>.lambda</code></td></tr>
+        <tr><td>Functional interface rules (default/static, inheritance)</td><td><code>FunctionalInterfaceDefinition</code></td><td><code>.functional_interfaces</code></td></tr>
+        <tr><td>Predicate/Function/Consumer composition</td><td><code>PredicateComposition</code></td><td><code>.functional_interfaces</code></td></tr>
+        <tr><td>SAM with default + static (UPI)</td><td><code>UPIPayment</code> · <code>Paytm</code> · <code>AmazonPay</code></td><td><code>.functional_interfaces</code></td></tr>
+        <tr><td>The 4 method-reference kinds</td><td><code>MethodReference</code></td><td><code>.method_references</code></td></tr>
+        <tr><td>Optional creation, unwrap, map/flatMap, anti-patterns</td><td><code>OptionalBestPractices</code></td><td><code>.optional</code></td></tr>
+        <tr><td>java.time: Local*/Zoned/Instant/Period/Duration</td><td><code>DateTimeApiDemo</code></td><td><code>.datetime</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Example: <code>java --enable-preview -cp target/classes interview.level2_java8.optional.OptionalBestPractices</code></p>
+  </section>
+
+  <!-- ===================== I · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Rapid-fire gotchas</h2><span class="tag">last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card" style="border-top:3px solid var(--eden)">
+        <div class="kicker">Lambdas &amp; functional interfaces</div>
+        <h3>Behaviour as data</h3>
+        <ul class="tight">
+          <li>Functional interface = <b>exactly one</b> abstract method; default/static don't count.</li>
+          <li>Captured locals must be <b>effectively final</b>.</li>
+          <li><code>this</code> inside a lambda = <b>enclosing</b> instance, not the lambda.</li>
+          <li>A lambda needs a <b>target type</b> — it has no standalone type.</li>
+          <li><code>andThen</code> = left→right; <code>compose</code> = right→left.</li>
+          <li>Method ref only when body is exactly one call.</li>
+          <li><code>Predicate.not</code> is static and Java 11, not Java 8.</li>
+        </ul>
+      </div>
+      <div class="card" style="border-top:3px solid var(--meta)">
+        <div class="kicker">Optional &amp; java.time</div>
+        <h3>Absence &amp; immutability</h3>
+        <ul class="tight">
+          <li><code>Optional.of(null)</code> throws NPE — use <code>ofNullable</code>.</li>
+          <li>Never use <code>Optional</code> for fields or parameters.</li>
+          <li><code>orElse</code> evaluates eagerly; use <code>orElseGet</code> for expensive defaults.</li>
+          <li><code>get()</code> without a presence check → <code>NoSuchElementException</code>.</li>
+          <li>Prefer <code>map</code>/<code>flatMap</code> over <code>isPresent()</code>+<code>get()</code>.</li>
+          <li>java.time is <b>immutable</b> — capture the return value.</li>
+          <li>Month is <b>1-based</b>; <code>DateTimeFormatter</code> is thread-safe (unlike <code>SimpleDateFormat</code>).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #08 · Level 2 · Java 8 — Lambdas, Functional Interfaces &amp; Optional &nbsp;·&nbsp;
+    Source: <code>src/main/java/interview/level2_java8/{lambda, functional_interfaces, optional, method_references, datetime}</code>
+  </footer>
+
+</div>
+</body>
+</html>

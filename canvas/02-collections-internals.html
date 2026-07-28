@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canvas #02 — Collections Framework Internals</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>Collections Framework Internals</h1>
+  <div class="sub">Bucket arrays, load factor, treeify-at-8, CAS locking, red-black trees, heaps &amp; fail-fast iterators — the mechanics behind <code>java.util</code> &amp; <code>java.util.concurrent</code>.</div>
+  <div class="badges">
+    <span class="badge lvl">Level 1 · Core Java</span>
+    <span class="badge">Canvas #02</span>
+    <span class="badge">Java 21</span>
+    <span class="badge">interview.level1_core.collections</span>
+  </div>
+  <div class="legend">
+    <span><i class="dot" style="background:var(--eden)"></i> HashMap / hashing</span>
+    <span><i class="dot" style="background:var(--survivor)"></i> Concurrent / thread-safe</span>
+    <span><i class="dot" style="background:var(--old)"></i> Sorted (TreeMap / heap)</span>
+    <span><i class="dot" style="background:var(--meta)"></i> List (ArrayList / LinkedList)</span>
+    <span><i class="dot" style="background:var(--stack)"></i> Set / dedup</span>
+    <span><i class="dot" style="background:var(--gc)"></i> Process / flow</span>
+  </div>
+</header>
+
+<!-- ============ A. BIG PICTURE ============ -->
+<section>
+  <div class="sec-h"><span class="n">A</span><h2>Big Picture — the put(key,value) path</h2><span class="tag">30-second model</span></div>
+  <div class="flow">
+    <div class="step eden"><div class="box">hash(key)</div><small>h ^ (h&gt;&gt;&gt;16)<br>spread high bits</small></div>
+    <div class="step eden"><div class="box">index</div><small>hash &amp; (cap-1)<br>power-of-2 modulo</small></div>
+    <div class="step surv"><div class="box">bucket</div><small>empty? insert.<br>else walk chain</small></div>
+    <div class="step old"><div class="box">collision</div><small>equals() match →<br>replace, else append</small></div>
+    <div class="step dead"><div class="box">treeify ≥ 8</div><small>chain→red-black tree<br>(if cap ≥ 64)</small></div>
+    <div class="step dead"><div class="box">resize</div><small>size &gt; cap×0.75<br>double + rehash</small></div>
+  </div>
+  <p class="muted" style="margin-top:10px">Every hash-based collection (<code>HashMap</code>, <code>HashSet</code>, <code>LinkedHashMap</code>, <code>ConcurrentHashMap</code>) shares this bucket-array core. The differences are: how collisions/locking are handled, whether iteration is ordered, and whether it's thread-safe. Sorted structures (<code>TreeMap</code>, <code>PriorityQueue</code>) abandon the bucket array entirely for a tree/heap.</p>
+</section>
+
+<!-- ============ B. HASHMAP INTERNALS ============ -->
+<section>
+  <div class="sec-h"><span class="n">B</span><h2>HashMap Internals</h2><span class="tag">HashMapInternals.java</span></div>
+
+  <div class="grid g3">
+    <div class="card">
+      <div class="kicker">Constants</div>
+      <h3>Default parameters</h3>
+      <ul class="tight">
+        <li>Initial capacity <code>16</code> (1&lt;&lt;4)</li>
+        <li>Load factor <code>0.75</code></li>
+        <li>Resize threshold <code>cap × 0.75</code> → 12</li>
+        <li>TREEIFY_THRESHOLD <code>8</code></li>
+        <li>UNTREEIFY_THRESHOLD <code>6</code></li>
+        <li>MIN_TREEIFY_CAPACITY <code>64</code></li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="kicker">Why 0.75?</div>
+      <h3>Time/space trade-off</h3>
+      <p class="muted">Lower = fewer collisions, more memory. Higher = more collisions, less memory. 0.75 leaves ~25% buckets empty on average — the sweet spot for both.</p>
+      <p class="muted">Capacity is always rounded up to a power of 2 so <code>hash &amp; (cap-1)</code> is a fast bitwise modulo.</p>
+    </div>
+    <div class="card">
+      <div class="kicker">Treeify rules</div>
+      <h3>When a chain becomes a tree</h3>
+      <p class="muted">Chain length hits <b>8</b> <em>AND</em> table capacity <b>≥ 64</b> → convert bucket to a red-black tree (O(log n) lookup). If capacity &lt; 64, it <b>resizes instead</b>. On resize, a tree with ≤ 6 nodes untreeifies back to a list.</p>
+    </div>
+  </div>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="memmap">
+      <div class="region" style="border-color:#2f6f66;background:rgba(45,212,191,.05)">
+        <span class="rlabel">table[] — bucket array (cap=16)</span>
+        <div class="row">
+          <div class="zone eden"><b>bucket 1</b>k1→k2→k3<br><small>collision chain (same hash&amp;15)</small></div>
+          <div class="zone surv"><b>bucket 2</b>k4<br><small>single node</small></div>
+          <div class="zone stack"><b>bucket 0</b>null key<br><small>null always → bucket 0</small></div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <div class="zone old" style="flex:2"><b>bucket 5 (treeified)</b>red-black tree<br><small>chain reached 8 entries → O(log n)</small></div>
+          <div class="zone" style="border-style:dashed"><b>...</b>empty<br><small>~25% empty at LF 0.75</small></div>
+        </div>
+      </div>
+      <p class="muted" style="margin:4px 2px 0">Keys <code>Key(1)</code>, <code>Key(5)</code>, <code>Key(9)</code> all have <code>hashCode()=id%4=1</code> → same bucket → linked list. <code>equals()</code> then distinguishes them.</p>
+    </div>
+
+    <div class="card">
+      <div class="kicker">Worked example — the spread function</div>
+      <h3>Why <code>hash ^ (hash &gt;&gt;&gt; 16)</code>?</h3>
+<pre class="code"><span class="cm">// HashMapInternals: hash computation</span>
+<span class="ty">String</span> key = <span class="st">"Hello"</span>;
+<span class="kw">int</span> h      = key.hashCode();       <span class="cm">// 69609650</span>
+<span class="kw">int</span> spread = h ^ (h &gt;&gt;&gt; <span class="st">16</span>);      <span class="cm">// mix high→low bits</span>
+<span class="kw">int</span> cap    = <span class="st">16</span>;
+<span class="kw">int</span> idx    = spread &amp; (cap - <span class="st">1</span>); <span class="cm">// == spread % 16</span>
+
+<span class="cm">// Index uses only the LOW bits of hash.</span>
+<span class="cm">// Perturbation folds high bits down so keys</span>
+<span class="cm">// differing only up high don't all collide.</span></pre>
+      <div class="callout tip"><b>Interview:</b> Index uses <code>hash &amp; (cap-1)</code>, which only looks at low bits. The spread mixes high bits in, cutting collisions when hashCodes differ only in the upper half.</div>
+    </div>
+  </div>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card">
+      <div class="kicker">Resize (rehash)</div>
+      <h3>Capacity doubles, entries re-bucket</h3>
+      <p class="muted">When <code>size &gt; cap × loadFactor</code>, capacity doubles and every entry is re-bucketed. Java 8+ optimization: an entry either <b>stays at index <code>i</code></b> or moves to <b><code>i + oldCap</code></b> — decided by one bit test <code>(hash &amp; oldCap)</code>, no full recompute.</p>
+      <div class="callout"><b>Gotcha:</b> resize is O(n) and copies the whole table. Pre-size with <code>new HashMap&lt;&gt;(expected/0.75 + 1)</code> to avoid repeated rehashing on bulk loads.</div>
+    </div>
+    <div class="card">
+      <div class="kicker">Time complexity</div>
+      <h3>Operation costs</h3>
+      <table>
+        <thead><tr><th>Op</th><th>Avg</th><th>Worst</th></tr></thead>
+        <tbody>
+          <tr><td><code>put/get/remove</code></td><td>O(1)</td><td>O(log n) tree</td></tr>
+          <tr><td><code>containsKey</code></td><td>O(1)</td><td>O(log n)</td></tr>
+          <tr><td><code>containsValue</code></td><td>O(n)</td><td>O(n)</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">Pre-Java-8 worst case was O(n) (long linked chain). Treeification made it O(log n).</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ C. ConcurrentHashMap ============ -->
+<section>
+  <div class="sec-h"><span class="n">C</span><h2>ConcurrentHashMap</h2><span class="tag">ConcurrentHashMapInternals.java</span></div>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="kicker">Java 8+ locking model</div>
+      <h3>CAS + per-bucket sync</h3>
+      <ul class="tight">
+        <li>Empty bucket → insert via <b>CAS</b> (lock-free)</li>
+        <li>Non-empty bucket → <code>synchronized</code> on the <b>first node</b> of that bucket only</li>
+        <li>Reads are lock-free (volatile node reads)</li>
+        <li>Threads writing to <b>different buckets</b> proceed in parallel</li>
+      </ul>
+      <p class="muted">Java 7 used 16 independently-locked <em>segments</em>; Java 8 replaced that with finer per-bucket locking.</p>
+    </div>
+    <div class="card">
+      <div class="kicker">No nulls allowed</div>
+      <h3>Why null keys/values throw NPE</h3>
+      <p class="muted">In a concurrent map, <code>get(k)==null</code> is ambiguous: key absent, or value <em>is</em> null? Resolving it needs a second <code>containsKey()</code> call — a race. So both null keys and null values are banned (unlike <code>HashMap</code>, which allows one null key + null values).</p>
+    </div>
+  </div>
+
+  <table style="margin-top:14px">
+    <thead><tr><th>Feature</th><th>ConcurrentHashMap</th><th>Hashtable</th><th>synchronizedMap</th></tr></thead>
+    <tbody>
+      <tr><td>Locking</td><td>Per-bucket (CAS + sync)</td><td>Entire table</td><td>Entire map (one mutex)</td></tr>
+      <tr><td>Null key/value</td><td>Neither allowed</td><td>Neither allowed</td><td>Both allowed</td></tr>
+      <tr><td>Iterator</td><td>Weakly consistent</td><td>Fail-fast</td><td>Fail-fast</td></tr>
+      <tr><td>Concurrency</td><td>High</td><td>Low (single lock)</td><td>Low (single lock)</td></tr>
+      <tr><td>Throws CME?</td><td>Never</td><td>Can</td><td>Can</td></tr>
+    </tbody>
+  </table>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card">
+      <div class="kicker">Atomic compound ops</div>
+      <h3>Don't check-then-act — it races</h3>
+<pre class="code"><span class="cm">// WRONG — two ops, not atomic (race)</span>
+<span class="kw">if</span> (!map.containsKey(k)) map.put(k, v);
+<span class="kw">int</span> x = map.get(k); map.put(k, x + <span class="st">1</span>);
+
+<span class="cm">// RIGHT — single atomic call</span>
+map.putIfAbsent(k, v);
+map.compute(k, (key, val) -&gt; val + <span class="st">1</span>);
+map.merge(k, <span class="st">1</span>, <span class="ty">Integer</span>::sum);
+map.computeIfAbsent(k, key -&gt; expensive()); <span class="cm">// cache</span></pre>
+      <p class="muted">Atomic set: <code>putIfAbsent</code>, <code>remove(k,v)</code>, <code>replace(k,old,new)</code>, <code>compute*</code>, <code>merge</code>.</p>
+    </div>
+    <div class="card">
+      <div class="kicker">Weakly consistent iterator</div>
+      <h3>Reflects state at creation — no CME</h3>
+      <p class="muted">A weakly consistent iterator reflects the map at the moment it was created and <em>may</em> (but need not) show later modifications. It <b>never</b> throws <code>ConcurrentModificationException</code>. Adding a key mid-iteration is safe; whether that key appears in the current pass is undefined.</p>
+      <div class="callout tip"><b>Bulk ops:</b> <code>forEach</code>, <code>reduceValues</code>, <code>search</code> take a parallelism threshold — <code>1</code> = always parallel, <code>Long.MAX_VALUE</code> = sequential.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ D. TreeMap & PriorityQueue ============ -->
+<section>
+  <div class="sec-h"><span class="n">D</span><h2>TreeMap &amp; PriorityQueue</h2><span class="tag">TreeMapAndPriorityQueue.java</span></div>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="kicker">TreeMap — red-black tree</div>
+      <h3>Sorted, O(log n), NavigableMap</h3>
+      <p class="muted">Self-balancing BST. Keys must be <code>Comparable</code> or you pass a <code>Comparator</code>. Entries always iterate in sorted key order. <code>TreeSet</code> is just a <code>TreeMap</code> with dummy values.</p>
+      <table>
+        <thead><tr><th>Method</th><th>Returns</th></tr></thead>
+        <tbody>
+          <tr><td><code>floorKey(k)</code></td><td>greatest key ≤ k</td></tr>
+          <tr><td><code>lowerKey(k)</code></td><td>greatest key &lt; k</td></tr>
+          <tr><td><code>ceilingKey(k)</code></td><td>smallest key ≥ k</td></tr>
+          <tr><td><code>higherKey(k)</code></td><td>smallest key &gt; k</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">Plus range views: <code>subMap</code>, <code>headMap</code>, <code>tailMap</code>, <code>descendingMap</code>.</p>
+    </div>
+    <div class="card">
+      <div class="kicker">PriorityQueue — binary min-heap</div>
+      <h3>Array-backed heap, head = smallest</h3>
+      <ul class="tight">
+        <li><code>offer/add</code> — O(log n) (add to end, sift up)</li>
+        <li><code>poll/remove</code> — O(log n) (remove head, sift down)</li>
+        <li><code>peek</code> — O(1) (root)</li>
+        <li><code>contains / remove(obj)</code> — O(n) scan</li>
+      </ul>
+      <div class="callout"><b>Gotcha:</b> the iterator does <b>NOT</b> yield sorted order — only repeated <code>poll()</code> gives sorted output. Reverse <code>Comparator</code> → max-heap. Not thread-safe; use <code>PriorityBlockingQueue</code>.</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <div class="kicker">Worked example — NavigableMap &amp; heap ordering</div>
+    <h3>floor/ceiling and poll order</h3>
+<pre class="code"><span class="ty">TreeMap</span>&lt;<span class="ty">Integer</span>,<span class="ty">String</span>&gt; m = <span class="kw">new</span> <span class="ty">TreeMap</span>&lt;&gt;(); <span class="cm">// 10,20,30,40,50</span>
+m.floorKey(<span class="st">25</span>);    <span class="cm">// 20  (greatest ≤ 25)</span>
+m.ceilingKey(<span class="st">25</span>);  <span class="cm">// 30  (smallest ≥ 25)</span>
+m.lowerKey(<span class="st">30</span>);    <span class="cm">// 20  (strictly &lt; 30)</span>
+m.subMap(<span class="st">20</span>, <span class="st">40</span>);  <span class="cm">// {20,30}  end-exclusive</span>
+
+<span class="ty">PriorityQueue</span>&lt;<span class="ty">Integer</span>&gt; pq = <span class="kw">new</span> <span class="ty">PriorityQueue</span>&lt;&gt;();
+pq.addAll(<span class="ty">List</span>.of(<span class="st">30</span>,<span class="st">10</span>,<span class="st">50</span>,<span class="st">20</span>,<span class="st">40</span>));
+pq.peek();  <span class="cm">// 10 (min), O(1)</span>
+<span class="cm">// poll() repeatedly -&gt; 10 20 30 40 50 (sorted)</span>
+<span class="cm">// but iterator order is heap layout, NOT sorted!</span></pre>
+  </div>
+</section>
+
+<!-- ============ E. Fail-fast vs Fail-safe ============ -->
+<section>
+  <div class="sec-h"><span class="n">E</span><h2>Fail-Fast vs Fail-Safe Iterators</h2><span class="tag">FailFastVsFailSafe.java</span></div>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="kicker">Fail-fast</div>
+      <h3>Throws ConcurrentModificationException</h3>
+      <p class="muted">Iterator snapshots a <code>modCount</code>. Any structural change (add/remove) mid-iteration bumps <code>modCount</code>; the next <code>next()</code> detects the mismatch and throws CME. Best-effort — a debugging aid, not a guarantee. Used by <code>ArrayList</code>, <code>HashMap</code>, <code>HashSet</code>, <code>LinkedList</code>.</p>
+      <div class="callout"><b>Safe removal:</b> <code>Iterator.remove()</code> (updates modCount internally) or Java 8 <code>Collection.removeIf(pred)</code>. Never <code>list.remove()</code> inside a for-each.</div>
+    </div>
+    <div class="card">
+      <div class="kicker">Fail-safe / weakly consistent</div>
+      <h3>Never throws CME</h3>
+      <p class="muted"><code>CopyOnWriteArrayList</code>: every write clones the backing array; the iterator reads the snapshot taken at creation — so it can't see later writes and its <code>remove()</code> throws <code>UnsupportedOperationException</code>. <code>ConcurrentHashMap</code>: weakly consistent, tolerates concurrent writes.</p>
+      <div class="callout tip"><b>Use COWAL when:</b> reads ≫ writes (listener lists, config). Every mutation copies the whole array — expensive for write-heavy loads.</div>
+    </div>
+  </div>
+
+  <table style="margin-top:14px">
+    <thead><tr><th>Collection</th><th>Iterator type</th><th>Throws CME?</th><th>Thread-safe?</th></tr></thead>
+    <tbody>
+      <tr><td><code>ArrayList</code> / <code>LinkedList</code></td><td>Fail-fast</td><td>Yes</td><td>No</td></tr>
+      <tr><td><code>HashMap</code> / <code>HashSet</code></td><td>Fail-fast</td><td>Yes</td><td>No</td></tr>
+      <tr><td><code>CopyOnWriteArrayList</code></td><td>Fail-safe (snapshot)</td><td>No</td><td>Yes</td></tr>
+      <tr><td><code>ConcurrentHashMap</code></td><td>Weakly consistent</td><td>No</td><td>Yes</td></tr>
+      <tr><td><code>ConcurrentSkipListMap</code></td><td>Weakly consistent</td><td>No</td><td>Yes</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============ F. Lists, Sets, Immutability ============ -->
+<section>
+  <div class="sec-h"><span class="n">F</span><h2>ArrayList vs LinkedList · Sets · Immutability</h2><span class="tag">ArrayListVsLinkedList · SetNoDuplicates · FinalListDemo</span></div>
+
+  <table>
+    <thead><tr><th>Operation</th><th>ArrayList</th><th>LinkedList</th></tr></thead>
+    <tbody>
+      <tr><td><code>get(index)</code></td><td>O(1) direct</td><td>O(n) traverse</td></tr>
+      <tr><td><code>add(end)</code></td><td>O(1) amortized</td><td>O(1)</td></tr>
+      <tr><td><code>add(middle)</code></td><td>O(n) shift</td><td>O(1)* after find</td></tr>
+      <tr><td><code>remove(index)</code></td><td>O(n) shift</td><td>O(1)* after find</td></tr>
+      <tr><td>Memory</td><td>~4 B/int (array)</td><td>~40+ B/node (hdr+val+2 ptrs)</td></tr>
+      <tr><td>Cache locality</td><td>Cache-friendly</td><td>Cache-unfriendly</td></tr>
+      <tr><td>Implements</td><td>List, RandomAccess</td><td>List, Deque, Queue</td></tr>
+    </tbody>
+  </table>
+  <div class="callout tip" style="margin-top:6px"><b>In practice:</b> <code>ArrayList</code> wins almost always due to CPU cache locality. Use <code>LinkedList</code> only as a Queue/Deque — and even then <code>ArrayDeque</code> is faster.</div>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card">
+      <div class="kicker">Set — no duplicates</div>
+      <h3>HashSet is a HashMap of keys</h3>
+      <p class="muted"><code>add(e)</code>: compute <code>hashCode()</code> → bucket, then <code>equals()</code> against keys in that bucket. Match → not added. Elements are stored as <b>keys</b> of an internal HashMap (value = a dummy constant).</p>
+      <div class="callout"><b>Contract:</b> override <code>equals()</code> ⇒ you MUST override <code>hashCode()</code>. Break it and the Set silently allows "duplicates" — two equal objects land in different buckets. <code>TreeSet</code> uses <code>compareTo</code>/<code>Comparator</code> instead; <code>LinkedHashSet</code> adds insertion order.</div>
+    </div>
+    <div class="card">
+      <div class="kicker">Immutability</div>
+      <h3>final ≠ immutable</h3>
+<pre class="code"><span class="kw">final</span> <span class="ty">List</span>&lt;<span class="ty">String</span>&gt; l = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;&gt;();
+l.add(<span class="st">"ok"</span>);            <span class="cm">// ✅ object mutable</span>
+<span class="cm">// l = new ArrayList&lt;&gt;(); ❌ can't reassign ref</span>
+
+<span class="ty">List</span>.of(<span class="st">"a"</span>,<span class="st">"b"</span>);       <span class="cm">// truly immutable (9+), no nulls</span>
+<span class="ty">List</span>.copyOf(src);       <span class="cm">// immutable copy (10+)</span>
+<span class="ty">Collections</span>.unmodifiableList(src);
+<span class="cm">// ^ VIEW: writes to src STILL show through!</span></pre>
+      <p class="muted"><code>final</code> fixes the reference; the object stays mutable. <code>unmodifiableList</code> is a live view of the backing list, not a copy.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ G. Run it — repo file map ============ -->
+<section>
+  <div class="sec-h"><span class="n">G</span><h2>Run it — repo file map</h2><span class="tag">interview.level1_core.collections</span></div>
+  <p class="run">mvn compile · java --enable-preview -cp target/classes interview.level1_core.collections.&lt;Class&gt;</p>
+  <table>
+    <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+    <tbody>
+      <tr><td>HashMap buckets, spread, treeify, resize</td><td><code>HashMapInternals</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>CAS locking, atomics, weak iterator, no-nulls</td><td><code>ConcurrentHashMapInternals</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>Red-black TreeMap, NavigableMap, min-heap PQ</td><td><code>TreeMapAndPriorityQueue</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>Fail-fast CME vs fail-safe/weakly consistent</td><td><code>FailFastVsFailSafe</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>Minimal fail-fast CME reproduction</td><td><code>FailFast</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>Minimal fail-safe iteration reproduction</td><td><code>FailSafe</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>ArrayList vs LinkedList benchmark</td><td><code>ArrayListVsLinkedList</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>Set dedup &amp; equals/hashCode contract</td><td><code>SetNoDuplicates</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>final ref vs immutable / unmodifiable view</td><td><code>FinalListDemo</code></td><td><code>interview.level1_core.collections</code></td></tr>
+      <tr><td>Which collection &amp; why (decision tree)</td><td><code>CollectionsInProject</code></td><td><code>interview.level1_core.collections</code></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============ H. Rapid-fire gotchas ============ -->
+<section>
+  <div class="sec-h"><span class="n">H</span><h2>Rapid-fire gotchas</h2><span class="tag">last-minute scan</span></div>
+  <div class="grid g2">
+    <div class="card">
+      <div class="kicker">Hashing &amp; maps</div>
+      <ul class="tight">
+        <li>Treeify needs chain=8 <b>AND</b> capacity≥64 — else it resizes.</li>
+        <li>Untreeify back to list at 6 nodes during resize.</li>
+        <li>Index = <code>hash &amp; (cap-1)</code> → capacity must be power of 2.</li>
+        <li><code>HashMap</code>: 1 null key + null values OK. <code>ConcurrentHashMap</code>: no nulls at all.</li>
+        <li>Null key always maps to bucket 0.</li>
+        <li><code>containsValue</code> is O(n) — no reverse index.</li>
+        <li>Never mutate a key's hashCode after inserting — it's lost.</li>
+        <li>Pre-size maps for bulk loads to dodge repeated O(n) resizes.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="kicker">Lists, sets, iterators</div>
+      <ul class="tight">
+        <li>Removing in a for-each on <code>ArrayList</code>/<code>HashMap</code> → CME. Use <code>Iterator.remove()</code> or <code>removeIf</code>.</li>
+        <li>Fail-fast is best-effort — never rely on CME firing.</li>
+        <li><code>PriorityQueue</code> iterator is NOT sorted; only <code>poll()</code> is.</li>
+        <li>Override <code>equals</code> ⇒ override <code>hashCode</code>, or Sets leak duplicates.</li>
+        <li><code>final List</code> is still <code>add</code>-able; use <code>List.of()</code> for real immutability.</li>
+        <li><code>unmodifiableList</code> is a view — source edits show through.</li>
+        <li>Prefer <code>ArrayDeque</code> over <code>LinkedList</code> for queue/stack.</li>
+        <li><code>CopyOnWriteArrayList</code> iterator can't <code>remove()</code> (snapshot).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<footer>
+  Canvas #02 · Collections Framework Internals · Level 1 — Core Java (Mid-Level) · Source:
+  <code>src/main/java/interview/level1_core/collections/</code> · Java 21 (<code>--enable-preview</code>)
+</footer>
+
+</div>
+</body>
+</html>

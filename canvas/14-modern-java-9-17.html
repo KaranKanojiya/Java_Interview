@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Modern Java 9–17 — Interview Canvas #14</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Modern Java Language Features · 9 → 17</h1>
+    <div class="sub">Eight years of releases distilled: <b>syntax that reads better</b> (var, switch, text blocks) · <b>data modelled honestly</b> (records + sealed + patterns = algebraic data types) · <b>a richer standard library</b> (streams, Optional, HttpClient, factory methods) · <b>a modular platform</b> (JPMS).</div>
+    <div class="badges">
+      <span class="badge lvl">Level 4 · Senior/Staff</span>
+      <span class="badge">interview.level4_java9to17</span>
+      <span class="badge">Java 21 (--enable-preview)</span>
+      <span class="badge">15 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Syntax sugar (var · switch · text blocks)</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Data modelling (records · sealed · patterns)</span>
+      <span><i class="dot" style="background:var(--old)"></i> Library APIs (Stream · Optional)</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Platform (HttpClient · JPMS)</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Collections &amp; interfaces</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Gotcha / rule</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — release timeline of what landed</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">Java 9</div><small>JPMS modules · private interface methods · <code>Stream.ofNullable</code>/<code>takeWhile</code>/<code>dropWhile</code> · <code>List/Set/Map.of()</code> · <code>Optional.ifPresentOrElse/or/stream</code></small></div>
+      <div class="step surv"><div class="box">Java 10–11</div><small><code>var</code> (10) · lambda <code>var</code> params &amp; <code>Optional.isEmpty()</code> &amp; <code>HttpClient</code> (11)</small></div>
+      <div class="step old"><div class="box">Java 12–15</div><small><code>Collectors.teeing</code> (12) · switch expressions (14) · text blocks (15)</small></div>
+      <div class="step dead"><div class="box">Java 16–17</div><small>records · pattern-matching <code>instanceof</code> · <code>Stream.mapMulti</code>/<code>toList</code> (16) · <b>sealed classes</b> (17, LTS)</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence for the panel:</b> "9→17 turned Java into an expression-oriented, data-first language — <b>records</b> describe the shape of data, <b>sealed</b> closes the set of variants, and <b>pattern-matching switch</b> destructures them exhaustively at compile time; everything else (var, text blocks, factory methods, HttpClient) removes ceremony." Java 17 is the LTS that made this the baseline.</div>
+  </section>
+
+  <!-- ===================== B · VAR ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2><code>var</code> — local type inference (Java 10)</h2><span class="tag">Q&amp;A · VarLocalTypeInference</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q — Does var make Java dynamically typed?</div>
+        <h3>No. Still 100% static.</h3>
+        <p class="muted"><code>var</code> is pure compile-time sugar: the compiler infers the concrete type from the initializer, fixes it, and it can never change. Identical bytecode to writing the type by hand.</p>
+<pre class="code"><span class="kw">var</span> message  = <span class="st">"Hello"</span>;              <span class="cm">// inferred String</span>
+<span class="kw">var</span> count    = <span class="st">42</span>;                   <span class="cm">// inferred int</span>
+<span class="kw">var</span> price    = <span class="st">19.99</span>;                <span class="cm">// inferred double</span>
+<span class="kw">var</span> names    = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;<span class="ty">String</span>&gt;();  <span class="cm">// ArrayList&lt;String&gt;</span>
+<span class="cm">// var x = 10; x = "hi";  // ERROR: type is fixed to int</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q — Where can you NOT use var?</div>
+        <h3>Only local vars <i>with</i> an initializer</h3>
+        <ul class="tight">
+          <li><b>Not</b> fields, method params, return types, catch params</li>
+          <li><b>Not</b> a local without initializer (<code>var x;</code> fails)</li>
+          <li><b>Not</b> <code>var x = null;</code> — no type to infer</li>
+          <li>Lambda params: yes since <b>Java 11</b> — <code>(@NonNull var x) -&gt; ...</code> (all params or none)</li>
+        </ul>
+        <div class="callout"><b>Gotcha:</b> <code>var list = new ArrayList&lt;&gt;();</code> infers <code>ArrayList&lt;Object&gt;</code> — the diamond has no target type. Anonymous classes: <code>var</code> captures the anonymous type, so you can reach members declared in its body. <span class="run">→ VarLocalTypeInference.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== C · SWITCH EXPRESSIONS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Switch expressions — arrow, <code>yield</code>, exhaustiveness (Java 14)</h2><span class="tag">Q&amp;A · SwitchExpressions</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Statement vs expression</div>
+        <h3>Expression returns a value &amp; is exhaustive</h3>
+<pre class="code"><span class="cm">// Expression: arrow, no fall-through, no break</span>
+<span class="ty">String</span> type = <span class="kw">switch</span> (day) {
+    <span class="kw">case</span> MON, TUE, WED, THU, FRI -&gt; <span class="st">"Weekday"</span>;
+    <span class="kw">case</span> SAT, SUN               -&gt; <span class="st">"Weekend"</span>;
+};   <span class="cm">// all 7 enum constants covered → compiles</span>
+
+<span class="cm">// Block arm needs yield to produce the value</span>
+<span class="kw">int</span> n = <span class="kw">switch</span> (season) {
+    <span class="kw">case</span> SUMMER -&gt; { log(<span class="st">"hot"</span>); <span class="kw">yield</span> <span class="st">2</span>; }
+    <span class="kw">default</span>    -&gt; <span class="st">0</span>;
+};</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q — What does exhaustiveness mean?</div>
+        <h3>Every input handled = compile-time safety</h3>
+        <ul class="tight">
+          <li>Assign the result → <b>must</b> cover all values or have <code>default</code></li>
+          <li><b>Enums:</b> cover all constants → no <code>default</code> needed</li>
+          <li><b>Sealed types:</b> cover all permitted subtypes → no <code>default</code> needed</li>
+          <li>Add a new constant/subtype → old switches stop compiling (forces handling)</li>
+          <li><b>Switch statement</b> (no value) is <i>not</i> required to be exhaustive</li>
+        </ul>
+        <div class="callout"><b>Gotcha:</b> a single switch is either <b>all</b> arrow <code>-&gt;</code> or <b>all</b> colon <code>:</code> — mixing is a compile error. Arrow arms never fall through. <span class="run">→ SwitchExhaustivenessCheck.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== D · TEXT BLOCKS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Text blocks — multi-line string literals (Java 15)</h2><span class="tag">Q&amp;A · TextBlocks</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q — Are text blocks a new type?</div>
+        <h3>No — still <code>java.lang.String</code></h3>
+        <p class="muted">Pure compile-time syntax. Opens with <code>"""</code> + newline, closes with <code>"""</code>. No <code>\n</code>, no escaped inner quotes.</p>
+<pre class="code"><span class="ty">String</span> json = <span class="st">"""</span>
+<span class="st">    {</span>
+<span class="st">      "name": "Alice",</span>
+<span class="st">      "age": 30</span>
+<span class="st">    }"""</span>;
+<span class="cm">// .equals() the hand-escaped "{\n  \"name\"..." version → true</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q — How does indentation work?</div>
+        <h3>Incidental whitespace is stripped</h3>
+        <ul class="tight">
+          <li>Compiler finds the leftmost non-blank column across all lines <b>and</b> the closing <code>"""</code>, strips that many leading spaces ("re-indentation")</li>
+          <li>Position of closing <code>"""</code> sets the base indent</li>
+          <li>Ends with a trailing newline by default — suppress by putting <code>"""</code> on the last content line, or ending with <code>\</code></li>
+          <li>New escapes: <code>\s</code> = keep one space; <code>\</code> at EOL = line continuation (no newline)</li>
+        </ul>
+        <div class="run">→ TextBlocks.java</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · RECORDS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Records &amp; compact constructors (Java 16)</h2><span class="tag">Q&amp;A · RecordsDeepDive</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">What the compiler generates for you</div>
+        <h3>Zero-boilerplate immutable data carrier</h3>
+        <div class="obj">
+          <div class="seg"><b>private final</b> fields (one per component)</div>
+          <div class="seg"><b>canonical constructor</b> (all components)</div>
+          <div class="seg"><b>accessors</b> named <code>x()</code>, <code>y()</code> — <i>no</i> get prefix</div>
+          <div class="seg"><b>equals / hashCode</b> — value-based</div>
+          <div class="seg"><b>toString</b> — <code>Point[x=3, y=4]</code></div>
+        </div>
+<pre class="code"><span class="kw">record</span> <span class="ty">Range</span>(<span class="kw">int</span> lo, <span class="kw">int</span> hi) {
+    <span class="ty">Range</span> {                         <span class="cm">// compact constructor</span>
+        <span class="kw">if</span> (lo &gt; hi) <span class="kw">throw new</span> <span class="ty">IllegalArgumentException</span>();
+        <span class="cm">// this.lo = lo; assigned automatically AFTER body</span>
+    }
+}</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q — When would you NOT use a record?</div>
+        <h3>Mutability · inheritance · JPA · hidden state</h3>
+        <ul class="tight">
+          <li>Records are implicitly <b>final</b> and extend <code>java.lang.Record</code> → can't extend a class (but <b>can</b> implement interfaces)</li>
+          <li>All fields final → no setters, no lazy init/caching</li>
+          <li>JPA/Hibernate entities need a no-arg ctor + mutable setters</li>
+          <li>Compact constructor = validation &amp; normalization only</li>
+        </ul>
+        <div class="callout"><b>vs Lombok:</b> a record is a <i>language feature</i>, not annotation processing — the component names <b>are</b> the API, and it plugs into pattern matching &amp; sealed types. <span class="run">→ RecordsVsPojosVsLombok.java</span></div>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Feature</th><th>POJO (manual)</th><th>Lombok <code>@Data</code></th><th>Record (16+)</th></tr></thead>
+      <tbody>
+        <tr><td>Boilerplate</td><td>High</td><td>Low</td><td>None</td></tr>
+        <tr><td>Mutability</td><td>Mutable</td><td>Mutable</td><td><b>Immutable</b></td></tr>
+        <tr><td>equals / hashCode / toString</td><td>Manual</td><td>Generated</td><td>Auto</td></tr>
+        <tr><td>Getters</td><td><code>getXxx()</code></td><td><code>getXxx()</code></td><td><code>xxx()</code></td></tr>
+        <tr><td>Inheritance</td><td>Can extend</td><td>Can extend</td><td><b>Cannot extend</b></td></tr>
+        <tr><td>Dependency</td><td>None</td><td>Annotation processor</td><td>JDK 16+</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== F · SEALED + PATTERN MATCHING ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Sealed classes + pattern matching = algebraic data types (Java 16/17)</h2><span class="tag">Q&amp;A · SealedClassesDemo · PatternMatchingInstanceof</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q — What problem do sealed classes solve?</div>
+        <h3>Controlled inheritance → sum types</h3>
+        <p class="muted">A middle ground between <code>final</code> (nobody extends) and open (anyone extends). The <code>permits</code> clause lists exactly which types may extend — so the compiler knows the full set of variants.</p>
+<pre class="code"><span class="kw">sealed interface</span> <span class="ty">Shape</span> <span class="kw">permits</span> <span class="ty">Circle</span>, <span class="ty">Rectangle</span>, <span class="ty">Triangle</span> {}
+<span class="kw">record</span> <span class="ty">Circle</span>(<span class="kw">double</span> r)        <span class="kw">implements</span> <span class="ty">Shape</span> {}
+<span class="kw">record</span> <span class="ty">Rectangle</span>(<span class="kw">double</span> w,<span class="kw">double</span> h) <span class="kw">implements</span> <span class="ty">Shape</span> {}
+<span class="kw">record</span> <span class="ty">Triangle</span>(<span class="kw">double</span> b,<span class="kw">double</span> h)  <span class="kw">implements</span> <span class="ty">Shape</span> {}
+
+<span class="kw">double</span> area = <span class="kw">switch</span> (shape) {          <span class="cm">// no default needed!</span>
+    <span class="kw">case</span> <span class="ty">Circle</span> c    -&gt; Math.PI * c.r() * c.r();
+    <span class="kw">case</span> <span class="ty">Rectangle</span> x -&gt; x.w() * x.h();
+    <span class="kw">case</span> <span class="ty">Triangle</span> t  -&gt; <span class="st">0.5</span> * t.b() * t.h();
+};   <span class="cm">// add a 4th variant → this stops compiling</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q — Rules for permitted subtypes</div>
+        <h3>Same module + direct extend + one modifier</h3>
+        <ul class="tight">
+          <li>Each subtype must be <code>final</code>, <code>sealed</code>, or <code>non-sealed</code></li>
+          <li>Records &amp; enums are implicitly <code>final</code> → satisfy it for free</li>
+          <li>Must be in the same module (same package if unnamed)</li>
+        </ul>
+        <div class="kicker" style="margin-top:12px">Pattern matching for <code>instanceof</code> (Java 16)</div>
+<pre class="code"><span class="cm">// Old: test, then redundant cast</span>
+<span class="kw">if</span> (obj <span class="kw">instanceof</span> <span class="ty">String</span>) {
+    <span class="ty">String</span> s = (<span class="ty">String</span>) obj;  <span class="cm">// boilerplate</span>
+}
+<span class="cm">// New: binding variable, auto-cast</span>
+<span class="kw">if</span> (obj <span class="kw">instanceof</span> <span class="ty">String</span> s &amp;&amp; s.length() &gt; <span class="st">3</span>) {
+    System.out.println(s.toUpperCase());     <span class="cm">// s in scope</span>
+}</pre>
+        <div class="callout"><b>Scope (flow-sensitive):</b> <code>s</code> exists only where the compiler proves the test passed — inside the <code>if</code>-true branch, after <code>&amp;&amp;</code>, or in the <code>else</code> after a negated <code>!(x instanceof ...)</code>. <span class="run">→ PatternMatchingInstanceof.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== G · STREAM ENHANCEMENTS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Stream enhancements (Java 9–16)</h2><span class="tag">Q&amp;A · StreamJava9To17 · TeeingCollector</span></div>
+    <div class="grid g3">
+      <div class="card">
+        <div class="kicker">Java 9</div>
+        <h3><code>takeWhile</code> / <code>dropWhile</code> / <code>ofNullable</code></h3>
+        <p class="muted"><code>filter</code> tests every element; <code>takeWhile</code> takes the leading run while true then <b>stops</b> (short-circuiting prefix). <code>dropWhile</code> is the complement. <code>ofNullable</code> = 0-or-1 element stream.</p>
+<pre class="code"><span class="ty">Stream</span>.of(<span class="st">2</span>,<span class="st">4</span>,<span class="st">6</span>,<span class="st">7</span>,<span class="st">8</span>)
+   .takeWhile(x -&gt; x % <span class="st">2</span> == <span class="st">0</span>)
+   .toList();   <span class="cm">// [2, 4, 6] — stops at 7</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Java 16</div>
+        <h3><code>toList()</code> vs <code>Collectors.toList()</code></h3>
+        <ul class="tight">
+          <li><code>Stream.toList()</code> → <b>unmodifiable</b>, rejects nulls</li>
+          <li><code>Collectors.toList()</code> → modifiable <code>ArrayList</code></li>
+          <li>Default to <code>Stream.toList()</code>; use the collector only when you need mutation</li>
+        </ul>
+        <div class="kicker" style="margin-top:10px"><code>mapMulti</code> (16)</div>
+        <p class="muted">Push 0-or-few elements into a <code>Consumer</code> instead of returning a Stream — avoids intermediate Stream allocation vs <code>flatMap</code>.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Java 12 · Collectors.teeing</div>
+        <h3>Two collectors, one pass</h3>
+        <p class="muted">A "T-pipe": feed the stream to two downstream collectors simultaneously, then merge with a <code>BiFunction</code> — min &amp; max, or sum &amp; count → average, in a single traversal.</p>
+<pre class="code">nums.stream().collect(<span class="ty">Collectors</span>.teeing(
+   <span class="ty">Collectors</span>.minBy(cmp),
+   <span class="ty">Collectors</span>.maxBy(cmp),
+   (mn, mx) -&gt; <span class="kw">new</span> <span class="ty">MinMax</span>(mn.get(), mx.get())));</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== H · OPTIONAL ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Optional enhancements (Java 9–11)</h2><span class="tag">Q&amp;A · OptionalEnhancements</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">New methods</div>
+        <h3>ifPresentOrElse · or · stream · isEmpty</h3>
+<pre class="code">opt.ifPresentOrElse(                    <span class="cm">// Java 9</span>
+    v  -&gt; use(v),
+    () -&gt; log(<span class="st">"absent"</span>));
+
+<span class="ty">Optional</span>&lt;<span class="ty">String</span>&gt; email =                 <span class="cm">// or() chains Optionals</span>
+    lookup(cache).or(() -&gt; lookup(primary))
+                 .or(() -&gt; lookup(backup));
+<span class="kw">if</span> (opt.isEmpty()) { ... }              <span class="cm">// Java 11, vs !isPresent()</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q — or() vs orElse()?</div>
+        <h3>or() stays wrapped; orElse() unwraps</h3>
+        <ul class="tight">
+          <li><code>orElse(v)</code> / <code>orElseGet(sup)</code> return the raw value</li>
+          <li><code>or(supplier)</code> returns another <code>Optional</code> — for fallback lookups that may also be absent</li>
+          <li><code>opt.stream()</code> (9) turns 0/1 into a stream — great inside <code>flatMap</code></li>
+        </ul>
+        <div class="callout"><b>Design rule:</b> Optional is for <b>return types</b> only — never a method parameter, never wrapping a collection (return an empty list instead). <span class="run">→ OptionalEnhancements.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== I · HTTPCLIENT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Java 11 HttpClient — the built-in modern client</h2><span class="tag">Q&amp;A · HttpClientDemo</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Three classes, builder pattern</div>
+        <h3>Client · Request · Response</h3>
+<pre class="code"><span class="kw">static final</span> <span class="ty">HttpClient</span> CLIENT = <span class="ty">HttpClient</span>.newBuilder()
+    .version(<span class="ty">HttpClient</span>.Version.HTTP_2)
+    .connectTimeout(<span class="ty">Duration</span>.ofSeconds(<span class="st">10</span>))
+    .followRedirects(<span class="ty">HttpClient</span>.Redirect.NORMAL).build();
+
+<span class="ty">HttpRequest</span> req = <span class="ty">HttpRequest</span>.newBuilder()
+    .uri(<span class="ty">URI</span>.create(url)).GET().build();
+
+<span class="ty">HttpResponse</span>&lt;<span class="ty">String</span>&gt; res =
+    CLIENT.send(req, <span class="ty">HttpResponse</span>.BodyHandlers.ofString());
+res.statusCode(); res.body();</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q — Async &amp; thread-safety</div>
+        <h3>Reuse one immutable client</h3>
+        <ul class="tight">
+          <li>Supports HTTP/1.1 &amp; HTTP/2, WebSocket, reactive streams</li>
+          <li>Replaces <code>HttpURLConnection</code> &amp; often Apache HttpClient/OkHttp</li>
+          <li><code>sendAsync()</code> → <code>CompletableFuture&lt;HttpResponse&gt;</code>; combine with <code>allOf</code>, recover with <code>exceptionally</code></li>
+          <li><b>Immutable &amp; thread-safe</b> — build once, share across threads, it pools connections</li>
+        </ul>
+        <div class="run">→ HttpClientDemo.java</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== J · MODULES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>JPMS modules + private interface methods (Java 9)</h2><span class="tag">Q&amp;A · ModulesOverview · PrivateInterfaceMethods</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q — Why JPMS (Project Jigsaw)?</div>
+        <h3>Reliable config · strong encapsulation · scalable JDK</h3>
+<pre class="code"><span class="cm">// module-info.java at the module source root</span>
+<span class="kw">module</span> com.acme.orders {
+    <span class="kw">requires</span> java.sql;              <span class="cm">// dependency</span>
+    <span class="kw">requires transitive</span> java.logging; <span class="cm">// re-exported to readers</span>
+    <span class="kw">exports</span> com.acme.orders.api;    <span class="cm">// public package</span>
+    <span class="kw">provides</span> OrderService <span class="kw">with</span> Impl; <span class="cm">// service</span>
+}</pre>
+        <ul class="tight">
+          <li>Packages are private unless <code>exports</code>-ed</li>
+          <li><code>requires transitive</code> propagates the dep to anyone reading you</li>
+          <li>Classpath code = <b>unnamed module</b> (reads all, exports all) → legacy still works</li>
+          <li>Plain JAR on the module path = <b>automatic module</b> (name from JAR/manifest)</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Private interface methods (Java 9)</div>
+        <h3>Share code between <code>default</code> methods</h3>
+        <p class="muted">Interface method evolution: 7 = abstract only · 8 = + default + static · 9 = + private + private static. Private methods are <b>not</b> inherited by implementors — pure internal helpers.</p>
+<pre class="code"><span class="kw">interface</span> <span class="ty">Logger</span> {
+    <span class="ty">String</span> source();                       <span class="cm">// abstract</span>
+    <span class="kw">default void</span> info(<span class="ty">String</span> m){ log(<span class="st">"INFO"</span>, m); }
+    <span class="kw">default void</span> error(<span class="ty">String</span> m){ log(<span class="st">"ERR"</span>, m); }
+    <span class="kw">private void</span> log(<span class="ty">String</span> lvl, <span class="ty">String</span> m){  <span class="cm">// shared</span>
+        System.out.println(fmt(lvl, source(), m));
+    }
+    <span class="kw">private static</span> <span class="ty">String</span> fmt(...) { ... }
+}</pre>
+        <div class="run">→ ModulesOverview.java · PrivateInterfaceMethods.java</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== K · COLLECTION FACTORIES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">K</span><h2>Collection factory methods (Java 9)</h2><span class="tag">Q&amp;A · CollectionFactoryMethods</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Before / after</div>
+        <h3>Immutable collections in one call</h3>
+<pre class="code"><span class="cm">// Before Java 9</span>
+<span class="ty">List</span>&lt;<span class="ty">String</span>&gt; l =
+   <span class="ty">Collections</span>.unmodifiableList(<span class="ty">Arrays</span>.asList(<span class="st">"a"</span>,<span class="st">"b"</span>));
+<span class="cm">// After</span>
+<span class="ty">List</span>&lt;<span class="ty">String</span>&gt; l = <span class="ty">List</span>.of(<span class="st">"a"</span>, <span class="st">"b"</span>);
+<span class="ty">Set</span>&lt;<span class="ty">String</span>&gt;  s = <span class="ty">Set</span>.of(<span class="st">"A"</span>, <span class="st">"B"</span>, <span class="st">"C"</span>);
+<span class="ty">Map</span>&lt;<span class="ty">String</span>,<span class="ty">Integer</span>&gt; m = <span class="ty">Map</span>.of(<span class="st">"x"</span>, <span class="st">1</span>, <span class="st">"y"</span>, <span class="st">2</span>);
+<span class="ty">Map</span>&lt;<span class="ty">String</span>,<span class="ty">Integer</span>&gt; big =
+   <span class="ty">Map</span>.ofEntries(<span class="ty">Map</span>.entry(<span class="st">"one"</span>, <span class="st">1</span>), ...);</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Properties to recite</div>
+        <h3>Immutable · null-hostile · order-unspecified</h3>
+        <ul class="tight">
+          <li><code>add/remove/set</code> → <code>UnsupportedOperationException</code></li>
+          <li>Any null element/key/value → <code>NullPointerException</code></li>
+          <li>Duplicate in <code>Set.of</code> / duplicate key in <code>Map.of</code> → <code>IllegalArgumentException</code></li>
+          <li><code>Map.of</code> takes up to <b>10</b> pairs; use <code>Map.ofEntries</code> beyond that</li>
+          <li>Set/Map iteration order is <b>unspecified</b> &amp; may vary between JVM runs</li>
+        </ul>
+        <div class="run">→ CollectionFactoryMethods.java</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== L · RUN IT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">L</span><h2>Run it — repo file map</h2><span class="tag">interview.level4_java9to17</span></div>
+    <pre class="code"><span class="cm"># compile once, then run any class main()</span>
+mvn compile
+java --enable-preview -cp target/classes interview.level4_java9to17.&lt;pkg&gt;.&lt;Class&gt;</pre>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package (…level4_java9to17.)</th></tr></thead>
+      <tbody>
+        <tr><td><code>var</code> type inference</td><td><code>VarLocalTypeInference</code></td><td><code>var_type</code></td></tr>
+        <tr><td>Switch expressions</td><td><code>SwitchExpressions</code></td><td><code>switch_expressions</code></td></tr>
+        <tr><td>Exhaustiveness / yield</td><td><code>SwitchExhaustivenessCheck</code></td><td><code>switch_expressions</code></td></tr>
+        <tr><td>Text blocks</td><td><code>TextBlocks</code></td><td><code>text_blocks</code></td></tr>
+        <tr><td>Records deep dive</td><td><code>RecordsDeepDive</code></td><td><code>records</code></td></tr>
+        <tr><td>Records vs POJO vs Lombok</td><td><code>RecordsVsPojosVsLombok</code></td><td><code>records</code></td></tr>
+        <tr><td>Sealed classes (ADT)</td><td><code>SealedClassesDemo</code></td><td><code>sealed_classes</code></td></tr>
+        <tr><td>Pattern matching instanceof</td><td><code>PatternMatchingInstanceof</code></td><td><code>pattern_matching</code></td></tr>
+        <tr><td>Stream 9–17 (takeWhile/mapMulti/toList)</td><td><code>StreamJava9To17</code></td><td><code>stream_enhancements</code></td></tr>
+        <tr><td>teeing collector</td><td><code>TeeingCollector</code></td><td><code>stream_enhancements</code></td></tr>
+        <tr><td>Optional enhancements</td><td><code>OptionalEnhancements</code></td><td><code>optional_enhancements</code></td></tr>
+        <tr><td>Java 11 HttpClient</td><td><code>HttpClientDemo</code></td><td><code>http_client</code></td></tr>
+        <tr><td>JPMS overview</td><td><code>ModulesOverview</code></td><td><code>modules</code></td></tr>
+        <tr><td>Private interface methods</td><td><code>PrivateInterfaceMethods</code></td><td><code>modules</code></td></tr>
+        <tr><td>Collection factory methods</td><td><code>CollectionFactoryMethods</code></td><td><code>collections</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== M · RAPID-FIRE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">M</span><h2>Rapid-fire gotchas</h2><span class="tag">Last-minute recall</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Syntax &amp; data</div>
+        <ul class="tight">
+          <li><code>var</code> is compile-time only — Java stays statically typed; no fields/params/returns.</li>
+          <li><code>var x = new ArrayList&lt;&gt;()</code> → <code>ArrayList&lt;Object&gt;</code>, not what you meant.</li>
+          <li>Switch <b>expression</b> must be exhaustive; <b>statement</b> need not be. Don't mix <code>-&gt;</code> and <code>:</code>.</li>
+          <li><code>yield</code> returns from a <code>{ }</code> switch arm — not <code>return</code>.</li>
+          <li>Text block is still a <code>String</code>; closing <code>"""</code> position sets the indent; trailing newline unless suppressed.</li>
+          <li>Records are <b>final</b>, all fields <b>final</b>, no setters — wrong for JPA entities.</li>
+          <li>Record accessors are <code>x()</code>, not <code>getX()</code>; compact ctor validates, then auto-assigns.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">APIs &amp; platform</div>
+        <ul class="tight">
+          <li>Sealed switch needs no <code>default</code> — new variant breaks compile (that's the feature).</li>
+          <li>Pattern var scope is flow-sensitive — only where the check provably held.</li>
+          <li><code>Stream.toList()</code> is <b>unmodifiable</b>; <code>Collectors.toList()</code> is mutable.</li>
+          <li><code>takeWhile</code>/<code>dropWhile</code> short-circuit on ordered streams — not <code>filter</code>.</li>
+          <li><code>Optional.or()</code> returns an <code>Optional</code>; <code>orElse()</code> unwraps. Never an Optional param.</li>
+          <li><code>HttpClient</code> is immutable/thread-safe — build one, reuse it.</li>
+          <li><code>List/Set/Map.of()</code> reject nulls &amp; mutation; <code>Map.of</code> caps at 10 pairs.</li>
+          <li>JPMS: unexported packages are hidden; classpath code lives in the unnamed module.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #14 · Modern Java Language Features (9–17) · Level 4 — Senior/Staff ·
+    source: <code>src/main/java/interview/level4_java9to17/</code> ·
+    run with <code>java --enable-preview -cp target/classes interview.level4_java9to17.&lt;pkg&gt;.&lt;Class&gt;</code>
+  </footer>
+
+</div>
+</body>
+</html>

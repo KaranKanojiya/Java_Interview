@@ -4,6 +4,8 @@
 
 > **149 Java files** | **7 progressive levels** | **Java 8 through Java 25/26** | **130+ interview questions with code**
 
+> 📊 **Visual study canvases:** see **[`canvas/index.html`](canvas/index.html)** — 19 single-page HTML reference sheets (one per topic, all 7 levels) with diagrams, comparison tables, and "Run it" maps back to the source classes. Open in a browser or in Cursor (Live Preview extension); print to PDF for revision. Details: [`canvas/README.md`](canvas/README.md).
+
 ```
 Level 1  [==========]  Core Java           Mid-Level       30 questions   39 files
 Level 2  [==========]  Java 8 Features     Mid/Senior      20 questions   25 files

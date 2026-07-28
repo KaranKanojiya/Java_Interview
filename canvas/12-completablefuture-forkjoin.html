@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CompletableFuture &amp; Fork/Join — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>CompletableFuture &amp; Fork/Join</h1>
+    <div class="sub">Two ways to go parallel: <b>compose async pipelines</b> with <code>CompletableFuture</code> (<code>thenApply</code> / <code>thenCompose</code> / <code>thenCombine</code>), and <b>divide-and-conquer</b> CPU work with a work-stealing <code>ForkJoinPool</code> (<code>RecursiveTask</code> / <code>RecursiveAction</code>).</div>
+    <div class="badges">
+      <span class="badge lvl">Level 3 · Concurrency</span>
+      <span class="badge">Senior</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">3 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> thenApply · map (sync transform)</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> thenCompose · flatMap (async chain)</span>
+      <span><i class="dot" style="background:var(--old)"></i> thenCombine · zip (parallel join)</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Exceptions · exceptionally / handle</span>
+      <span><i class="dot" style="background:var(--stack)"></i> ForkJoinPool · work-stealing</span>
+      <span><i class="dot" style="background:var(--gc)"></i> RecursiveTask / Action</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — two tools, two jobs</h2><span class="tag">High level</span></div>
+    <div class="grid g2">
+      <div class="card" style="border-color:var(--eden)">
+        <div class="kicker">Composition</div>
+        <h3 style="color:var(--eden)">CompletableFuture — async pipelines</h3>
+        <p class="muted">Stitch together <b>independent async steps</b> (I/O, service calls) into a non-blocking DAG. Each stage says <i>"when the previous finishes, run this next"</i>. Great for orchestrating latency-bound work.</p>
+        <p><span class="pill">supplyAsync</span><span class="pill">thenApply</span><span class="pill">thenCompose</span><span class="pill">thenCombine</span><span class="pill">exceptionally</span></p>
+      </div>
+      <div class="card" style="border-color:var(--stack)">
+        <div class="kicker">Parallelism</div>
+        <h3 style="color:var(--stack)">ForkJoinPool — divide &amp; conquer</h3>
+        <p class="muted">Split one <b>big CPU-bound job</b> into subtasks, run them on a work-stealing pool, then combine. Backs <code>parallel()</code> streams. Do <b>not</b> use it for blocking I/O.</p>
+        <p><span class="pill">RecursiveTask&lt;V&gt;</span><span class="pill">RecursiveAction</span><span class="pill">fork/join</span><span class="pill">invokeAll</span><span class="pill">commonPool</span></p>
+      </div>
+    </div>
+    <div class="flow" style="margin-top:14px">
+      <div class="step eden"><div class="box">supplyAsync</div><small>kick off async, get a <code>CF&lt;T&gt;</code></small></div>
+      <div class="step surv"><div class="box">thenCompose</div><small>chain the next async call (flatMap)</small></div>
+      <div class="step old"><div class="box">thenCombine</div><small>zip a second parallel future in</small></div>
+      <div class="step eden"><div class="box">thenApply</div><small>final sync transform (map)</small></div>
+      <div class="step dead"><div class="box">exceptionally</div><small>recover if any stage threw</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> reach for <code>CompletableFuture</code> to <b>compose latency</b> (many async things, don't block), and <code>ForkJoinPool</code> to <b>shred CPU work</b> (one big thing, split across cores). <span class="run">→ ThenApplyVsComposeVsCombine.java · ForkJoinPoolDemo.java</span></div>
+  </section>
+
+  <!-- ===================== B · THE THREE COMBINATORS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>thenApply vs thenCompose vs thenCombine — the #1 CF question</h2><span class="tag">Composition</span></div>
+    <table>
+      <thead><tr><th>Operator</th><th>Stream analogy</th><th>Signature (the function you pass)</th><th>Use when</th></tr></thead>
+      <tbody>
+        <tr><td><code>thenApply</code></td><td><b>map</b> — 1:1</td><td><code>Function&lt;T,R&gt;</code> → returns a plain <code>R</code></td><td>Sync transform of the result. No new async work.</td></tr>
+        <tr><td><code>thenCompose</code></td><td><b>flatMap</b></td><td><code>Function&lt;T, CF&lt;R&gt;&gt;</code> → returns a <b>future</b></td><td>The next step is <b>itself async</b>; chain sequentially, avoid <code>CF&lt;CF&lt;R&gt;&gt;</code>.</td></tr>
+        <tr><td><code>thenCombine</code></td><td><b>zip / join</b></td><td><code>BiFunction&lt;T,U,R&gt;</code> over a second <code>CF&lt;U&gt;</code></td><td>Two <b>independent</b> futures run in parallel; merge both results.</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// thenApply = map — the lambda returns a plain value</span>
+<span class="ty">CompletableFuture</span>&lt;<span class="ty">String</span>&gt; r = <span class="ty">CompletableFuture</span>
+    .supplyAsync(() -&gt; <span class="st">"Karan"</span>)
+    .thenApply(name -&gt; <span class="st">"Hello, "</span> + name); <span class="cm">// String, not a CF</span>
+
+<span class="cm">// thenCompose = flatMap — lambda returns a CF, flattened</span>
+<span class="ty">CompletableFuture</span>&lt;<span class="ty">String</span>&gt; c = getUserAsync(<span class="st">"karan"</span>)
+    .thenCompose(user -&gt; getOrderAsync(user)); <span class="cm">// CF&lt;String&gt;</span>
+
+<span class="cm">// BAD: thenApply on an async fn → nested future</span>
+<span class="ty">CompletableFuture</span>&lt;<span class="ty">CompletableFuture</span>&lt;<span class="ty">String</span>&gt;&gt; bad =
+    getUserAsync(<span class="st">"karan"</span>).thenApply(u -&gt; getOrderAsync(u));</pre>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// thenCombine = zip — two futures run in parallel</span>
+<span class="ty">CompletableFuture</span>&lt;<span class="ty">String</span>&gt; price =
+    <span class="ty">CompletableFuture</span>.supplyAsync(() -&gt; { sleep(<span class="kw">500</span>); <span class="kw">return</span> <span class="st">"$100"</span>; });
+<span class="ty">CompletableFuture</span>&lt;<span class="ty">String</span>&gt; disc =
+    <span class="ty">CompletableFuture</span>.supplyAsync(() -&gt; { sleep(<span class="kw">400</span>); <span class="kw">return</span> <span class="st">"20%"</span>; });
+
+<span class="ty">String</span> out = price.thenCombine(disc,
+    (p, d) -&gt; <span class="st">"Price:"</span> + p + <span class="st">" Discount:"</span> + d).get();
+<span class="cm">// ~500ms total, NOT 900ms — both ran at the same time</span></pre>
+        <div class="callout"><b>Gotcha:</b> use <code>thenApply</code> on a function that returns a <code>CompletableFuture</code> and you get <code>CF&lt;CF&lt;R&gt;&gt;</code> — you'd have to call <code>.get().get()</code>. That's the tell you wanted <code>thenCompose</code>.</div>
+      </div>
+    </div>
+    <div class="callout tip"><b>Memory hook (straight from the source header):</b> <code>thenApply = map</code> · <code>thenCompose = flatMap</code> · <code>thenCombine = zip/join</code>. <span class="run">→ ThenApplyVsComposeVsCombine.java</span></div>
+  </section>
+
+  <!-- ===================== C · ASYNC vs SYNC VARIANTS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Sync vs <code>*Async</code> variants — which thread runs the callback?</h2><span class="tag">Threading</span></div>
+    <div class="grid g3">
+      <div class="card">
+        <div class="kicker">thenApply(fn)</div>
+        <h3>No suffix</h3>
+        <p class="muted">Runs on <b>whatever thread completed the previous stage</b> — or the calling thread if it's already done. No thread hand-off.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">thenApplyAsync(fn)</div>
+        <h3>Async, default pool</h3>
+        <p class="muted">Reschedules the callback onto the <b>common ForkJoinPool</b>. Decouples from the completing thread.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">thenApplyAsync(fn, exec)</div>
+        <h3>Async, your pool</h3>
+        <p class="muted">Runs the callback on the <b>Executor you supply</b> — route CPU work and I/O work to different pools.</p>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// Completable.java — route each stage to the right pool</span>
+<span class="ty">ExecutorService</span> cpuBound = <span class="ty">Executors</span>.newFixedThreadPool(<span class="kw">4</span>);
+<span class="ty">ExecutorService</span> ioBound  = <span class="ty">Executors</span>.newFixedThreadPool(<span class="kw">4</span>);
+
+<span class="ty">CompletableFuture</span>.supplyAsync(() -&gt; getOrder(), ioBound)
+    .thenApplyAsync(o -&gt; enrich(o),         cpuBound) <span class="cm">// CPU pool</span>
+    .thenApplyAsync(o -&gt; performPayment(o), ioBound)  <span class="cm">// I/O pool</span>
+    .thenApplyAsync(o -&gt; enrich(o),         cpuBound)
+    .thenAccept(o  -&gt; sendEmail(o));                  <span class="cm">// terminal, no result</span></pre>
+      </div>
+      <div>
+        <table>
+          <thead><tr><th>Terminal / side-effect stage</th><th>Takes</th><th>Returns</th></tr></thead>
+          <tbody>
+            <tr><td><code>thenApply</code></td><td><code>Function&lt;T,R&gt;</code></td><td><code>CF&lt;R&gt;</code></td></tr>
+            <tr><td><code>thenAccept</code></td><td><code>Consumer&lt;T&gt;</code></td><td><code>CF&lt;Void&gt;</code></td></tr>
+            <tr><td><code>thenRun</code></td><td><code>Runnable</code></td><td><code>CF&lt;Void&gt;</code></td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>Trap in <code>Completable.java</code>:</b> the loop creates <b>two new fixed pools every iteration × 100</b> and never shuts them down — pools whose non-daemon threads keep the JVM alive. Create pools <b>once</b>, reuse, and <code>shutdown()</code> in a <code>finally</code>.</div>
+      </div>
+    </div>
+    <div class="callout tip"><b>Interview line:</b> "the non-async form may run inline on the completing (or calling) thread; the <code>*Async</code> form guarantees a re-dispatch — to the common pool, or to the executor I pass." Passing an executor is how you keep <b>blocking I/O off the ForkJoinPool</b>.</div>
+  </section>
+
+  <!-- ===================== D · EXCEPTION HANDLING ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Exception handling — <code>exceptionally</code> vs <code>handle</code> vs <code>whenComplete</code></h2><span class="tag">Errors</span></div>
+    <table>
+      <thead><tr><th>Method</th><th>Runs on</th><th>Sees value?</th><th>Sees error?</th><th>Can recover?</th></tr></thead>
+      <tbody>
+        <tr><td><code>exceptionally(fn)</code></td><td>error only</td><td>no</td><td>yes (<code>Throwable</code>)</td><td><b>yes</b> — returns fallback value</td></tr>
+        <tr><td><code>handle(fn)</code></td><td>always</td><td>yes</td><td>yes (may be <code>null</code>)</td><td><b>yes</b> — maps <code>(T, Throwable)→R</code></td></tr>
+        <tr><td><code>whenComplete(fn)</code></td><td>always</td><td>yes</td><td>yes</td><td><b>no</b> — observe only, error passes through</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// exceptionally — recover with a fallback on failure</span>
+<span class="ty">CompletableFuture</span>.supplyAsync(() -&gt; { <span class="kw">throw new</span> <span class="ty">RuntimeException</span>(<span class="st">"boom"</span>); })
+    .exceptionally(ex -&gt; <span class="st">"fallback"</span>)   <span class="cm">// only fires on error</span>
+    .thenAccept(<span class="ty">System</span>.out::println); <span class="cm">// prints "fallback"</span>
+
+<span class="cm">// handle — always runs, sees BOTH result and error</span>
+cf.handle((val, ex) -&gt; ex != <span class="kw">null</span> ? <span class="st">"default"</span> : val.toUpperCase());</pre>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// whenComplete — side-effect only, does NOT swallow the error</span>
+cf.whenComplete((val, ex) -&gt; {
+    <span class="kw">if</span> (ex != <span class="kw">null</span>) log.error(<span class="st">"failed"</span>, ex);
+}); <span class="cm">// downstream stages still see the exception</span></pre>
+        <div class="callout"><b>Wrapping gotcha:</b> exceptions thrown inside a stage surface as a <code>CompletionException</code> (or <code>ExecutionException</code> from <code>get()</code>) wrapping the real cause — unwrap with <code>ex.getCause()</code>.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · FORKJOIN WORK-STEALING ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>ForkJoinPool &amp; work-stealing — why it beats a shared queue</h2><span class="tag">Parallelism</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Traditional ThreadPool</div>
+        <h3>One shared queue</h3>
+        <ul class="tight">
+          <li><b>Single</b> shared work queue for all threads</li>
+          <li>Threads <b>contend</b> on that one queue (lock pressure)</li>
+          <li>Finish early? Thread sits <b>idle</b> — no rebalancing</li>
+        </ul>
+      </div>
+      <div class="card" style="border-color:var(--stack)">
+        <div class="kicker">ForkJoinPool</div>
+        <h3 style="color:var(--stack)">Per-thread deque + stealing</h3>
+        <ul class="tight">
+          <li>Each worker owns a <b>deque</b>; push/pop its own end (<b>LIFO</b>, no contention)</li>
+          <li>Empty deque? <b>Steal</b> from another thread's <b>opposite end</b> (FIFO)</li>
+          <li>Opposite ends → stealer and owner rarely touch the same slot</li>
+        </ul>
+      </div>
+    </div>
+    <div class="memmap" style="margin-top:14px">
+      <div class="region" style="border-color:var(--stack)">
+        <span class="rlabel">Work-stealing deques</span>
+        <div class="row">
+          <div class="zone stack"><b>Thread-0 deque</b>[ task1 · task2 · task3 ]<br><small>owner push/pops this (top) end — LIFO</small></div>
+          <div class="zone stack"><b>Thread-1 deque</b>[ task4 · task5 ]<br><small>busy on its own tasks</small></div>
+          <div class="zone" style="border-color:var(--gc);background:rgba(74,222,128,.08)"><b>Thread-2 deque</b>[ empty ]<br><small style="color:var(--gc)">→ STEALS task1 from Thread-0's bottom (FIFO) end</small></div>
+        </div>
+      </div>
+    </div>
+    <div class="callout tip"><b>Why steal from the opposite end?</b> The owner works its <b>newest</b> (hot, cache-warm) tasks LIFO; a thief takes the <b>oldest</b> task FIFO — usually a big, not-yet-split chunk. Result: less contention, natural load balancing. <span class="run">→ ForkJoinPoolDemo.java</span></div>
+  </section>
+
+  <!-- ===================== F · RECURSIVETASK PATTERN ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Divide-and-conquer — the <code>RecursiveTask</code> pattern</h2><span class="tag">Worked example</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// SumTask — parallel sum of a 10M int array</span>
+<span class="kw">class</span> <span class="ty">SumTask</span> <span class="kw">extends</span> <span class="ty">RecursiveTask</span>&lt;<span class="ty">Long</span>&gt; {
+  <span class="kw">static final int</span> THRESHOLD = <span class="kw">100_000</span>;
+  <span class="kw">final int</span>[] array; <span class="kw">final int</span> start, end;
+
+  <span class="kw">protected</span> <span class="ty">Long</span> compute() {
+    <span class="kw">int</span> len = end - start;
+    <span class="kw">if</span> (len &lt;= THRESHOLD) {            <span class="cm">// base case: solve directly</span>
+      <span class="kw">long</span> s = <span class="kw">0</span>;
+      <span class="kw">for</span> (<span class="kw">int</span> i = start; i &lt; end; i++) s += array[i];
+      <span class="kw">return</span> s;
+    }
+    <span class="kw">int</span> mid = start + len / <span class="kw">2</span>;          <span class="cm">// recursive case: split</span>
+    <span class="ty">SumTask</span> left  = <span class="kw">new</span> <span class="ty">SumTask</span>(array, start, mid);
+    <span class="ty">SumTask</span> right = <span class="kw">new</span> <span class="ty">SumTask</span>(array, mid, end);
+    left.fork();                       <span class="cm">// schedule left in pool</span>
+    <span class="kw">long</span> r = right.compute();           <span class="cm">// compute right in THIS thread</span>
+    <span class="kw">return</span> left.join() + r;             <span class="cm">// join left when ready</span>
+  }
+}</pre>
+      </div>
+      <div>
+        <div class="flow" style="flex-direction:column;padding:14px">
+          <div class="step eden" style="min-width:auto"><div class="box">len ≤ THRESHOLD?</div><small>base case → loop-sum sequentially</small></div>
+          <div class="step surv" style="min-width:auto"><div class="box">split at mid</div><small>build left + right subtasks</small></div>
+          <div class="step old" style="min-width:auto"><div class="box">fork + compute</div><small>fork left, compute right inline</small></div>
+          <div class="step dead" style="min-width:auto"><div class="box">join + combine</div><small>left.join() + rightResult</small></div>
+        </div>
+        <div class="callout"><b>The classic "why not fork both?" question:</b> forking <b>both</b> subtasks leaves the current thread idle, waiting. Forking <b>left</b> and calling <code>compute()</code> on <b>right</b> keeps this thread busy. Standard order: <code>fork()</code> → <code>compute()</code> → <code>join()</code>.</div>
+        <div class="callout tip"><b>Ordering trap:</b> call <code>left.join()</code> <b>after</b> computing right, not before — join <b>before</b> your own work serializes the whole thing.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== G · TASK vs ACTION + COMMON POOL ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>RecursiveTask vs RecursiveAction &amp; the common pool</h2><span class="tag">API map</span></div>
+    <div class="grid g2">
+      <div>
+        <table>
+          <thead><tr><th> </th><th>RecursiveTask&lt;V&gt;</th><th>RecursiveAction</th></tr></thead>
+          <tbody>
+            <tr><td><b>compute()</b></td><td>returns <code>V</code></td><td>returns <code>void</code></td></tr>
+            <tr><td><b>Analogy</b></td><td><code>Callable</code></td><td><code>Runnable</code></td></tr>
+            <tr><td><b>Use for</b></td><td>reductions: sum, max, merge-sort result</td><td>side-effects: in-place sort, update</td></tr>
+            <tr><td><b>Combine</b></td><td><code>fork/compute/join</code></td><td><code>invokeAll(left,right)</code></td></tr>
+          </tbody>
+        </table>
+        <pre class="code" style="margin-top:12px"><span class="cm">// MergeSortAction — RecursiveAction, in-place, no result</span>
+<span class="kw">protected void</span> compute() {
+  <span class="kw">if</span> (len &lt;= THRESHOLD) { <span class="ty">Arrays</span>.sort(array, start, end); <span class="kw">return</span>; }
+  invokeAll(left, right);      <span class="cm">// idiomatic for RecursiveAction</span>
+  merge(array, start, mid, end);
+}</pre>
+      </div>
+      <div>
+        <div class="card">
+          <div class="kicker">The common pool</div>
+          <h3>ForkJoinPool.commonPool()</h3>
+          <p class="muted">Default size = <code>availableProcessors() − 1</code>. <b>Every parallel stream in the JVM shares it.</b> Resize via <code>-Djava.util.concurrent.ForkJoinPool.common.parallelism=N</code>.</p>
+        </div>
+        <pre class="code" style="margin-top:12px"><span class="cm">// parallel stream → common pool by default</span>
+<span class="kw">long</span> sum = <span class="ty">LongStream</span>.rangeClosed(<span class="kw">1</span>, <span class="kw">1_000_000</span>)
+    .parallel().sum();
+
+<span class="cm">// isolate slow work in a CUSTOM pool</span>
+<span class="ty">ForkJoinPool</span> custom = <span class="kw">new</span> <span class="ty">ForkJoinPool</span>(<span class="kw">2</span>);
+<span class="kw">long</span> s = custom.submit(() -&gt;
+    <span class="ty">LongStream</span>.rangeClosed(<span class="kw">1</span>, <span class="kw">1_000_000</span>)
+        .parallel().sum()).join();
+custom.shutdown();</pre>
+        <div class="callout"><b>Starvation trap:</b> a parallel stream doing blocking I/O on the common pool can <b>starve every other parallel stream</b>. Submit it to a dedicated <code>ForkJoinPool</code> instead.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== H · RUN IT / FILE MAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Run it — repo file map</h2><span class="tag">interview.level3_multithreading</span></div>
+    <pre class="code"><span class="cm"># build once, then run any demo's main()</span>
+mvn compile
+java --enable-preview -cp target/classes interview.level3_multithreading.&lt;pkg&gt;.&lt;Class&gt;</pre>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>Async pipeline + per-stage pools (<code>thenApplyAsync</code>)</td><td><code>Completable</code></td><td><code>…completable_future</code></td></tr>
+        <tr><td>thenApply vs thenCompose vs thenCombine</td><td><code>ThenApplyVsComposeVsCombine</code></td><td><code>…completable_future</code></td></tr>
+        <tr><td>Work-stealing · RecursiveTask · RecursiveAction · common pool</td><td><code>ForkJoinPoolDemo</code></td><td><code>…fork_join</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><b>Example:</b> <code>java --enable-preview -cp target/classes interview.level3_multithreading.fork_join.ForkJoinPoolDemo</code> prints sequential-vs-parallel sum timings, an in-place merge sort, and the common pool's parallelism.</div>
+  </section>
+
+  <!-- ===================== I · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Rapid-fire gotchas</h2><span class="tag">Last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card" style="border-color:var(--meta)">
+        <div class="kicker">CompletableFuture</div>
+        <ul class="tight">
+          <li><code>thenApply</code> returning a future → <code>CF&lt;CF&lt;R&gt;&gt;</code>; use <code>thenCompose</code>.</li>
+          <li>Non-async callback may run <b>inline</b> on the completing/calling thread — no hand-off.</li>
+          <li>Default <code>*Async</code> uses the <b>common ForkJoinPool</b> — pass an executor for blocking I/O.</li>
+          <li><code>get()</code> wraps errors in <code>ExecutionException</code>; unwrap with <code>getCause()</code>.</li>
+          <li><code>whenComplete</code> observes but does <b>not</b> recover — the error propagates.</li>
+          <li>Don't spin up a new pool per request (see <code>Completable.java</code> loop) — reuse + <code>shutdown()</code>.</li>
+          <li><code>join()</code> throws unchecked <code>CompletionException</code>; <code>get()</code> throws checked.</li>
+        </ul>
+      </div>
+      <div class="card" style="border-color:var(--stack)">
+        <div class="kicker">Fork/Join</div>
+        <ul class="tight">
+          <li><b>Never</b> block on I/O inside a fork/join task — designed for CPU work; risks starvation.</li>
+          <li>Order matters: <code>fork()</code> left, <code>compute()</code> right, <code>join()</code> left — join last.</li>
+          <li>Forking <b>both</b> and joining both wastes the current thread.</li>
+          <li>THRESHOLD too small → task overhead dominates; too large → no parallelism.</li>
+          <li>All parallel streams share <code>commonPool()</code>; isolate slow work in a custom pool.</li>
+          <li><code>RecursiveAction</code> = void (use <code>invokeAll</code>); <code>RecursiveTask&lt;V&gt;</code> = result.</li>
+          <li>Common pool default = <code>availableProcessors() − 1</code> threads.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #12 · Level 3 · Concurrency · CompletableFuture &amp; Fork/Join —
+    source: <code>src/main/java/interview/level3_multithreading/{completable_future, fork_join}</code>
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#03 · Strings &amp; the String Pool — Java Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <h1>Strings &amp; the String Pool</h1>
+    <div class="sub">Immutability, the String Constant Pool + <code>intern()</code>, literal vs <code>new String()</code>, StringBuilder vs StringBuffer, and why passwords live in <code>char[]</code>.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 1 · Core Java</span>
+      <span class="badge">Canvas #03</span>
+      <span class="badge">interview.level1_core.strings</span>
+      <span class="badge">Java 21</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Pool / literal</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Heap / <code>new</code></span>
+      <span><i class="dot" style="background:var(--old)"></i> StringBuilder</span>
+      <span><i class="dot" style="background:var(--meta)"></i> StringBuffer</span>
+      <span><i class="dot" style="background:var(--stack)"></i> char[] / secrets</span>
+    </div>
+  </header>
+
+  <!-- ============ A. BIG PICTURE ============ -->
+  <section id="big-picture">
+    <div class="sec-h"><span class="n">A</span><h2>Big picture — where does a String live?</h2><span class="tag">30-second model</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">"hello" literal</div><small>JVM checks the String Pool first</small></div>
+      <div class="step eden"><div class="box">In pool?</div><small>reuse the existing reference</small></div>
+      <div class="step surv"><div class="box">new String("hello")</div><small>always a fresh heap object</small></div>
+      <div class="step old"><div class="box">.intern()</div><small>swap heap ref → pool ref</small></div>
+      <div class="step dead"><div class="box">== vs .equals()</div><small>ref identity vs char content</small></div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card"><div class="kicker">Rule 1</div><h3>Immutable, always</h3><p class="muted">Every "modification" (<code>concat</code>, <code>+</code>, <code>replace</code>) returns a NEW object. The original never changes.</p></div>
+      <div class="card"><div class="kicker">Rule 2</div><h3>Literals are pooled</h3><p class="muted">Identical literals share one reference. <code>new String()</code> opts out and forces a heap allocation.</p></div>
+      <div class="card"><div class="kicker">Rule 3</div><h3>Compare with .equals()</h3><p class="muted">Use <code>==</code> only when you KNOW both sides are interned. Otherwise it tests identity, not content.</p></div>
+    </div>
+  </section>
+
+  <!-- ============ B. IMMUTABILITY ============ -->
+  <section id="immutability">
+    <div class="sec-h"><span class="n">B</span><h2>Why is String immutable?</h2><span class="tag">Q: design rationale</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Four reasons (from the source header)</div>
+        <h3>The interview answer</h3>
+        <ul class="tight">
+          <li><b>String pool</b> — immutability lets pooled strings be shared safely; one mutation would corrupt every reference.</li>
+          <li><b>Thread safety</b> — immutable objects are inherently thread-safe, no synchronization needed.</li>
+          <li><b>Security</b> — Strings back class loading, file paths, network sockets; a mutable one could be changed after a security check.</li>
+          <li><b>Hashing</b> — <code>hashCode()</code> is cached after first call, so <code>String</code> is a fast, safe <code>HashMap</code> key.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Proof — StringPoolAndIntern §5</div>
+        <h3>concat() makes a new object</h3>
+        <pre class="code"><span class="ty">String</span> original = <span class="st">"Hello"</span>;
+<span class="ty">String</span> modified = original.concat(<span class="st">" World"</span>);
+<span class="cm">// original  -> "Hello"  (unchanged)</span>
+<span class="cm">// modified  -> "Hello World" (new obj)</span>
+original == modified;      <span class="cm">// false</span></pre>
+        <p class="muted">And <code>hashCode()</code> is computed once then cached — §6 shows the second call is effectively free.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ C. POOL vs HEAP DIAGRAM ============ -->
+  <section id="pool-vs-heap">
+    <div class="sec-h"><span class="n">C</span><h2>Pool vs heap — the memory map</h2><span class="tag">literal vs new</span></div>
+    <div class="memmap">
+      <div class="region heap"><span class="rlabel">JVM Heap</span>
+        <div class="row">
+          <div class="zone eden"><b>String Constant Pool</b>
+            <code>"hello"</code> — one entry, shared.<br>
+            <small>s1, s2 &amp; s5.intern() all point here.</small>
+            <span class="sharetag">shared</span>
+          </div>
+          <div class="zone surv"><b>Ordinary heap objects</b>
+            <code>new String("hello")</code> → s3<br>
+            <small>Distinct object, its own address. <code>==</code> to a literal is false.</small>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="callout tip"><b>Since Java 7</b> the String pool lives in the main heap (it was in PermGen before), so it can be garbage-collected and grows freely. Interview trap: don't say "PermGen" for a modern JVM.</div>
+    <div class="callout"><b>How many objects?</b> <code>new String("abc")</code> creates up to <b>2</b>: the literal <code>"abc"</code> in the pool (if absent) + the heap object. The variable points at the HEAP one, not the pool.</div>
+  </section>
+
+  <!-- ============ D. == vs equals vs intern (worked example) ============ -->
+  <section id="equals-intern">
+    <div class="sec-h"><span class="n">D</span><h2>== , .equals() and intern() — worked example</h2><span class="tag">StringPoolAndIntern.java</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">§1–2 · the canonical demo</div>
+        <h3>Reference vs content</h3>
+        <pre class="code"><span class="ty">String</span> s1 = <span class="st">"hello"</span>;             <span class="cm">// pool</span>
+<span class="ty">String</span> s2 = <span class="st">"hello"</span>;             <span class="cm">// same pool ref</span>
+<span class="ty">String</span> s3 = <span class="kw">new</span> <span class="ty">String</span>(<span class="st">"hello"</span>);   <span class="cm">// heap</span>
+
+s1 == s2;         <span class="cm">// true  — same pool ref</span>
+s1 == s3;         <span class="cm">// false — diff objects</span>
+s1.equals(s3);    <span class="cm">// true  — same content</span>
+
+<span class="ty">String</span> s4 = <span class="kw">new</span> <span class="ty">String</span>(<span class="st">"world"</span>);
+<span class="ty">String</span> s5 = s4.intern();       <span class="cm">// -> pool ref</span>
+<span class="ty">String</span> s6 = <span class="st">"world"</span>;
+s4 == s5;         <span class="cm">// false — heap vs pool</span>
+s5 == s6;         <span class="cm">// true  — both pool</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q &amp; A — from the header block</div>
+        <h3>What does intern() do?</h3>
+        <p class="muted">Checks whether the string's value is in the pool. If yes → returns the pool reference. If no → adds it, then returns that reference. After interning, <code>==</code> can be used for content equality.</p>
+        <h3 style="margin-top:12px">== vs .equals()?</h3>
+        <p class="muted"><code>==</code> compares references (addresses); <code>.equals()</code> compares character content. Literals from the pool share a reference so <code>==</code> "works" for them — but <code>new String(...)</code> is a separate object.</p>
+        <div class="callout"><b>StringObject.java gotcha:</b> <code>s1.intern().hashCode() == s2.hashCode()</code> is <code>true</code>, but that's because equal strings have equal hashCodes — it does NOT prove reference identity. Use <code>s1.intern() == s2</code> for that.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ E. CONCATENATION & CONSTANT FOLDING ============ -->
+  <section id="concat">
+    <div class="sec-h"><span class="n">E</span><h2>Concatenation &amp; compile-time constant folding</h2><span class="tag">§3 · a favourite trap</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">StringPoolAndIntern §3</div>
+        <h3>Compiler folds constants; runtime concat allocates</h3>
+        <pre class="code"><span class="ty">String</span> b = <span class="st">"hello"</span>;
+
+<span class="ty">String</span> a = <span class="st">"hel"</span> + <span class="st">"lo"</span>;   <span class="cm">// folded -> pool</span>
+a == b;                     <span class="cm">// true</span>
+
+<span class="ty">String</span> c = <span class="st">"hel"</span>;
+<span class="ty">String</span> d = c + <span class="st">"lo"</span>;        <span class="cm">// runtime concat -> heap</span>
+d == b;                     <span class="cm">// false</span>
+
+<span class="kw">final</span> <span class="ty">String</span> e = <span class="st">"hel"</span>;     <span class="cm">// compile-time const</span>
+<span class="ty">String</span> f = e + <span class="st">"lo"</span>;        <span class="cm">// folded again</span>
+f == b;                     <span class="cm">// true</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">§4 · object-count quiz</div>
+        <h3>"How many objects?"</h3>
+        <table>
+          <thead><tr><th>Expression</th><th>Objects</th></tr></thead>
+          <tbody>
+            <tr><td><code>new String("abc")</code></td><td>up to 2 — pool <code>"abc"</code> + heap obj</td></tr>
+            <tr><td><code>"abc" + "def"</code></td><td>1 — <code>"abcdef"</code> folded into pool</td></tr>
+            <tr><td><code>s1 + "def"</code> (s1 var)</td><td>3 — <code>"abc"</code>, <code>"def"</code>, heap <code>"abcdef"</code></td></tr>
+          </tbody>
+        </table>
+        <div class="callout tip"><b>Key insight:</b> a <code>final</code> local behaves as a compile-time constant, so <code>final e + "lo"</code> folds like a literal. A plain variable forces a runtime <code>StringBuilder</code> concat that lands on the heap.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ F. StringBuilder vs StringBuffer ============ -->
+  <section id="builder-buffer">
+    <div class="sec-h"><span class="n">F</span><h2>StringBuilder vs StringBuffer</h2><span class="tag">StringBuilderVsBuffer.java · Q5</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Comparison table (from header)</div>
+        <h3>Pick one</h3>
+        <table>
+          <thead><tr><th>Feature</th><th style="color:var(--old)">StringBuilder</th><th style="color:var(--meta)">StringBuffer</th></tr></thead>
+          <tbody>
+            <tr><td>Thread safety</td><td>NOT thread-safe</td><td>Thread-safe (synchronized)</td></tr>
+            <tr><td>Performance</td><td>Faster</td><td>Slower (sync overhead)</td></tr>
+            <tr><td>Introduced</td><td>Java 5</td><td>Java 1.0</td></tr>
+            <tr><td>Use when</td><td>Single-threaded</td><td>Multi-threaded</td></tr>
+          </tbody>
+        </table>
+        <p class="muted">Both are <b>mutable</b> (unlike String). Both wrap a resizable array: default capacity <b>16</b>; on overflow, new capacity = <code>(old * 2) + 2</code>.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">StringBuilderVsBuffer main()</div>
+        <h3>Mutation in place</h3>
+        <pre class="code"><span class="ty">StringBuilder</span> sb = <span class="kw">new</span> <span class="ty">StringBuilder</span>(<span class="st">"Hello"</span>);
+sb.append(<span class="st">" World"</span>);
+sb.insert(<span class="ty">5</span>, <span class="st">","</span>);
+sb.reverse();
+sb.delete(<span class="ty">5</span>, <span class="ty">6</span>);      <span class="cm">// same object throughout</span>
+sb.capacity();          <span class="cm">// grows by (n*2)+2</span></pre>
+        <div class="callout"><b>Perf demo:</b> 500K appends via StringBuilder/StringBuffer finish in ms; <code>str += "a"</code> over just 50K is the slowest — each <code>+=</code> builds a brand-new object → <b>O(n²)</b> copying.</div>
+      </div>
+    </div>
+    <div class="callout tip"><b>Rule:</b> always use <code>StringBuilder</code> for concatenation in a loop; reach for <code>StringBuffer</code> only when a single builder is genuinely shared across threads (rare — usually a local builder per thread is better).</div>
+  </section>
+
+  <!-- ============ G. String vs char[] passwords ============ -->
+  <section id="password">
+    <div class="sec-h"><span class="n">G</span><h2>String vs char[] — why passwords use char[]</h2><span class="tag">StringVsCharArray.java · Q19</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Four risks with String secrets</div>
+        <h3>Why NOT String</h3>
+        <ul class="tight">
+          <li><b>Immutable</b> → you cannot wipe it; it lingers until GC.</li>
+          <li><b>Pool</b> → a literal password can persist for the whole JVM lifetime; setting the var to <code>null</code> does not erase it.</li>
+          <li><b>Logging</b> → it can slip into logs, <code>toString()</code>, stack traces as readable text.</li>
+          <li><b>Heap dumps</b> → readable content stays exposed in memory snapshots.</li>
+        </ul>
+        <p class="muted">This is exactly why <code>JPasswordField.getPassword()</code> returns <code>char[]</code>, not <code>String</code>.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">The char[] fix</div>
+        <h3>Mutable → wipeable</h3>
+        <pre class="code"><span class="kw">char</span>[] pw = {<span class="st">'M'</span>,<span class="st">'y'</span>,<span class="st">'S'</span>,<span class="st">'e'</span>,<span class="st">'c'</span>};
+System.out.println(pw);   <span class="cm">// [C@1b6d... not content</span>
+<span class="cm">// use it, then zero it out:</span>
+<span class="ty">Arrays</span>.fill(pw, <span class="st">'\0'</span>);   <span class="cm">// shortens exposure</span></pre>
+        <div class="callout"><b>toString() trap:</b> <code>str.toString()</code> prints the password; <code>arr.toString()</code> prints <code>[C@hashcode</code> — a memory address, not the chars. That accidental-leak resistance is the whole point.</div>
+      </div>
+    </div>
+    <div class="memmap" style="margin-top:14px">
+      <div class="region"><span class="rlabel">Exposure window</span>
+        <div class="row">
+          <div class="zone eden"><b>char[] (good)</b>Can be cleared with <code>Arrays.fill(a,'\0')</code>. Never pooled. Doesn't leak in logs. Short window in heap dumps.</div>
+          <div class="zone meta"><b>String (bad)</b>Cannot be erased. May sit in the pool for the JVM's life. Prints in logs/toString. Fully visible in heap dumps.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ H. Handy modern methods ============ -->
+  <section id="methods">
+    <div class="sec-h"><span class="n">H</span><h2>Modern String methods worth naming</h2><span class="tag">§8 · Java 9/11</span></div>
+    <table>
+      <thead><tr><th>Method</th><th>Since</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>strip()</code></td><td>Java 11</td><td>Trims Unicode whitespace (smarter than <code>trim()</code>, which is ASCII-only).</td></tr>
+        <tr><td><code>stripLeading()</code> / <code>stripTrailing()</code></td><td>Java 11</td><td>One-sided Unicode trim.</td></tr>
+        <tr><td><code>isBlank()</code></td><td>Java 11</td><td><code>true</code> if empty or only whitespace.</td></tr>
+        <tr><td><code>repeat(n)</code></td><td>Java 11</td><td>Concatenates the string <code>n</code> times.</td></tr>
+        <tr><td><code>chars()</code></td><td>Java 9</td><td>An <code>IntStream</code> of char values for functional processing.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><b>trim() vs strip():</b> classic interview follow-up — <code>trim()</code> removes chars &le; U+0020 only; <code>strip()</code> is Unicode-aware. Prefer <code>strip()</code> in new code.</div>
+  </section>
+
+  <!-- ============ I. RUN IT — repo file map ============ -->
+  <section id="run-it">
+    <div class="sec-h"><span class="n">I</span><h2>Run it — repo file map</h2><span class="tag">mvn + java</span></div>
+    <p class="run">mvn compile &nbsp;·&nbsp; java --enable-preview -cp target/classes interview.level1_core.strings.&lt;Class&gt;</p>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>Pool, intern, ==/equals, folding, immutability, hashCode cache</td><td><code>StringPoolAndIntern</code></td><td><code>interview.level1_core.strings</code></td></tr>
+        <tr><td>intern()/hashCode micro-demo</td><td><code>StringObject</code></td><td><code>interview.level1_core.strings</code></td></tr>
+        <tr><td>StringBuilder vs StringBuffer (mutation + perf)</td><td><code>StringBuilderVsBuffer</code></td><td><code>interview.level1_core.strings</code></td></tr>
+        <tr><td>String vs char[] for passwords</td><td><code>StringVsCharArray</code></td><td><code>interview.level1_core.strings</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted" style="margin-top:8px">e.g. <code>java --enable-preview -cp target/classes interview.level1_core.strings.StringPoolAndIntern</code></p>
+  </section>
+
+  <!-- ============ J. RAPID-FIRE GOTCHAS ============ -->
+  <section id="gotchas">
+    <div class="sec-h"><span class="n">J</span><h2>Rapid-fire gotchas</h2><span class="tag">last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Pool &amp; identity</div>
+        <h3>Traps that catch people</h3>
+        <ul class="tight">
+          <li><code>new String("x") == "x"</code> is <b>false</b> — heap vs pool.</li>
+          <li><code>"a"+"b" == "ab"</code> is <b>true</b> (constant folding); variable concat is <b>false</b>.</li>
+          <li><code>final</code> local turns a var into a compile-time constant → folds.</li>
+          <li>The pool moved to the heap in Java 7 — never answer "PermGen" today.</li>
+          <li><code>new String("abc")</code> → up to <b>2</b> objects.</li>
+          <li>Equal strings always share a <code>hashCode</code>; that alone proves nothing about <code>==</code>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Mutation &amp; secrets</div>
+        <h3>Do / don't</h3>
+        <ul class="tight">
+          <li>Never <code>str += x</code> in a loop — O(n²); use <code>StringBuilder</code>.</li>
+          <li>Builder default capacity 16; grows <code>(old*2)+2</code>.</li>
+          <li><code>StringBuffer</code> is synchronized &amp; slower — only for shared-across-threads.</li>
+          <li>Store passwords in <code>char[]</code>, then <code>Arrays.fill(a,'\0')</code>.</li>
+          <li><code>char[].toString()</code> prints <code>[C@hash</code>, not the secret.</li>
+          <li>Compare content with <code>.equals()</code>, not <code>==</code>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #03 · Level 1 · Core Java · Strings &amp; the String Pool<br>
+    Source: <code>src/main/java/interview/level1_core/strings/</code> — StringPoolAndIntern, StringObject, StringBuilderVsBuffer, StringVsCharArray
+  </footer>
+
+</div>
+</body>
+</html>

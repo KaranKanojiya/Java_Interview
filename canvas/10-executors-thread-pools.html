@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Executors &amp; Thread Pools — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Executors &amp; Thread Pools</h1>
+    <div class="sub">Stop calling <code>new Thread()</code> — hand tasks to a pool. How <code>ThreadPoolExecutor</code> decides core vs. queue vs. max, why the <code>Executors</code> factories can OOM you, and how to shut a pool down without losing work.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 3 · Concurrency</span>
+      <span class="badge">Senior</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">5 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Pool sizing (core / max / queue)</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Pool types (Executors factory)</span>
+      <span><i class="dot" style="background:var(--old)"></i> submit vs execute &amp; Future</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Rejection policies</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Lifecycle / shutdown</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Task flow</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — where does a submitted task go?</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">execute(task)</div><small>you hand a <code>Runnable</code> to the pool</small></div>
+      <div class="step eden"><div class="box">core threads free?</div><small>&lt; <b>corePoolSize</b> busy → start a new core thread</small></div>
+      <div class="step surv"><div class="box">queue the task</div><small>cores all busy → offer to the <b>work queue</b></small></div>
+      <div class="step old"><div class="box">grow to max</div><small>queue full → spin up threads up to <b>maximumPoolSize</b></small></div>
+      <div class="step dead"><div class="box">reject</div><small>max reached &amp; queue full → <b>RejectedExecutionHandler</b></small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> A <code>ThreadPoolExecutor</code> tries <b>core threads first</b>, then the <b>queue</b>, then <b>extra threads up to max</b>, and only <b>rejects</b> when both max is reached and the queue is full — memorise this exact order, it is the single most-asked thread-pool question. <span class="run">→ RejectionPolicy.java</span></div>
+  </section>
+
+  <!-- ===================== B · THE FOUR KNOBS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>The <code>ThreadPoolExecutor</code> constructor — the four knobs</h2><span class="tag">Internals</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// RejectionPolicy.java — a raw, explicit pool</span>
+<span class="ty">ExecutorService</span> service = <span class="kw">new</span> <span class="ty">ThreadPoolExecutor</span>(
+    <span class="kw">10</span>,                          <span class="cm">// corePoolSize   — always-alive threads</span>
+    <span class="kw">100</span>,                         <span class="cm">// maximumPoolSize— hard ceiling</span>
+    <span class="kw">120</span>, <span class="ty">TimeUnit</span>.SECONDS,        <span class="cm">// keepAlive      — idle non-core reaper</span>
+    <span class="kw">new</span> <span class="ty">ArrayBlockingQueue</span>&lt;&gt;(<span class="kw">300</span>)); <span class="cm">// workQueue      — bounded backlog</span>
+
+<span class="cm">// Capacity before REJECT = max(100) + queue(300) = 400 tasks</span>
+service.execute(<span class="kw">new</span> <span class="ty">Task</span>());     <span class="cm">// 401st concurrent → RejectedExecutionException</span></pre>
+        <div class="callout"><b>Trap:</b> a new thread is <i>only</i> created beyond <code>core</code> once the <b>queue is full</b>. With an <b>unbounded</b> queue, <code>maximumPoolSize</code> is <b>dead code</b> — the queue never fills, so the pool never grows past core.</div>
+      </div>
+      <div class="grid" style="gap:14px">
+        <div class="card">
+          <div class="kicker">Knob 1 &amp; 2</div>
+          <h3>corePoolSize / maximumPoolSize</h3>
+          <p>Core threads stay alive even when idle (unless <code>allowCoreThreadTimeOut</code> is set). Threads between core and max are <b>transient</b> and reaped after <code>keepAlive</code>.</p>
+        </div>
+        <div class="card">
+          <div class="kicker">Knob 3</div>
+          <h3>keepAliveTime + TimeUnit</h3>
+          <p class="muted">How long an <i>idle non-core</i> thread waits for work before dying. Here <code>120s</code>. Tunes elasticity vs. thread-churn.</p>
+        </div>
+        <div class="card">
+          <div class="kicker">Knob 4</div>
+          <h3>workQueue (BlockingQueue)</h3>
+          <p><code>ArrayBlockingQueue</code> = bounded (backpressure). <code>LinkedBlockingQueue</code> = unbounded (OOM risk). <code>SynchronousQueue</code> = zero capacity (hand-off).</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== C · DECISION FLOW DIAGRAM ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Task-admission decision map</h2><span class="tag">The algorithm</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#2f6f66;background:rgba(45,212,191,.05)">
+        <span class="rlabel">Incoming task → checked top to bottom <span class="sharetag">first match wins</span></span>
+        <div class="row">
+          <div class="zone eden"><b>1 · poolSize &lt; corePoolSize?</b><br><small>YES → create a new <b>core</b> thread &amp; run immediately (even if other threads are idle-eligible)</small></div>
+          <div class="zone surv"><b>2 · queue.offer() succeeds?</b><br><small>YES → task waits in the <b>work queue</b> for a free thread</small></div>
+        </div>
+        <div class="row">
+          <div class="zone old"><b>3 · poolSize &lt; maximumPoolSize?</b><br><small>YES → create a <b>non-core</b> thread to drain the overflow</small></div>
+          <div class="zone meta"><b>4 · otherwise</b><br><small>→ hand to the <b>RejectedExecutionHandler</b> (default: throw)</small></div>
+        </div>
+      </div>
+      <div class="callout tip"><b>Interview gold:</b> the order is <b>core → queue → max → reject</b>, NOT core → max → queue. Threads are added past core only after the queue rejects an offer. This is why an unbounded <code>LinkedBlockingQueue</code> silently disables <code>maximumPoolSize</code>.</div>
+    </div>
+  </section>
+
+  <!-- ===================== D · POOL TYPES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>The <code>Executors</code> factory pool types &amp; their hidden risks</h2><span class="tag">TypesOfPool.java</span></div>
+    <pre class="code"><span class="cm">// TypesOfPool.java — the four canned pools</span>
+<span class="ty">ExecutorService</span> fixed  = <span class="ty">Executors</span>.newFixedThreadPool(<span class="kw">10</span>);          <span class="cm">// core = max = 10</span>
+<span class="ty">ExecutorService</span> cached = <span class="ty">Executors</span>.newCachedThreadPool();          <span class="cm">// core 0, max INT_MAX</span>
+<span class="ty">ExecutorService</span> single = <span class="ty">Executors</span>.newSingleThreadExecutor();       <span class="cm">// exactly 1 thread</span>
+<span class="ty">ScheduledExecutorService</span> sched = <span class="ty">Executors</span>.newScheduledThreadPool(<span class="kw">10</span>);
+
+sched.schedule(task, <span class="kw">10</span>, SECONDS);                <span class="cm">// once, after 10s delay</span>
+sched.scheduleAtFixedRate(task, <span class="kw">15</span>, <span class="kw">10</span>, SECONDS);  <span class="cm">// every 10s (rate)</span>
+sched.scheduleWithFixedDelay(task, <span class="kw">15</span>, <span class="kw">10</span>, SECONDS);<span class="cm">// 10s AFTER each finishes</span></pre>
+    <table>
+      <thead><tr><th>Factory</th><th>core / max</th><th>Queue</th><th>Use it for</th><th>Hidden risk</th></tr></thead>
+      <tbody>
+        <tr><td><code>newFixedThreadPool(n)</code></td><td><code>n / n</code></td><td><code>LinkedBlockingQueue</code> (unbounded)</td><td>Steady, bounded parallelism</td><td>Unbounded queue → <b>OOM</b> if producers outpace <code>n</code></td></tr>
+        <tr><td><code>newCachedThreadPool()</code></td><td><code>0 / Integer.MAX_VALUE</code></td><td><code>SynchronousQueue</code> (hand-off)</td><td>Many short-lived bursty tasks</td><td>Creates threads unboundedly → <b>thread exhaustion / OOM</b></td></tr>
+        <tr><td><code>newSingleThreadExecutor()</code></td><td><code>1 / 1</code></td><td><code>LinkedBlockingQueue</code> (unbounded)</td><td>Serial ordering guarantee</td><td>Serializes everything; unbounded queue backlog</td></tr>
+        <tr><td><code>newScheduledThreadPool(n)</code></td><td><code>n / MAX</code></td><td><code>DelayedWorkQueue</code></td><td>Delayed / periodic tasks</td><td><code>fixedRate</code> runs slip back-to-back (no gap) if a run overruns the period — never concurrent</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="callout"><b>The big gotcha</b> (asked constantly): the convenience factories use <b>unbounded</b> queues or <b>unbounded</b> thread counts. Under load they hide the pressure until the JVM dies with <code>OutOfMemoryError</code>. Google's style guide / <i>Effective Java</i> both say: prefer building a <code>ThreadPoolExecutor</code> directly with a <b>bounded</b> queue.</div>
+      <div class="callout tip"><b>fixedRate vs fixedDelay:</b> <code>scheduleAtFixedRate</code> fires every <i>period</i> measured from the <b>start</b> of the previous run; if a run overruns, later runs start late and run <b>back-to-back with no gap</b> (they never execute concurrently). <code>scheduleWithFixedDelay</code> waits the delay <b>after the previous run finishes</b>, so there is always a gap.</div>
+    </div>
+  </section>
+
+  <!-- ===================== E · SUBMIT VS EXECUTE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Q22 · <code>submit()</code> vs <code>execute()</code></h2><span class="tag">SubmitVsExecute.java</span></div>
+    <div class="grid g2">
+      <div>
+        <table>
+          <thead><tr><th>Feature</th><th><code>execute(Runnable)</code></th><th><code>submit(...)</code></th></tr></thead>
+          <tbody>
+            <tr><td>Defined in</td><td><code>Executor</code></td><td><code>ExecutorService</code></td></tr>
+            <tr><td>Return type</td><td><code>void</code></td><td><code>Future&lt;?&gt;</code> / <code>Future&lt;V&gt;</code></td></tr>
+            <tr><td>Accepts</td><td>Runnable only</td><td>Runnable <b>or</b> Callable</td></tr>
+            <tr><td>Exception</td><td>Goes to <b>UncaughtExceptionHandler</b> (visible)</td><td><b>Swallowed</b> — wrapped in <code>ExecutionException</code>, only on <code>get()</code></td></tr>
+            <tr><td>Cancel task</td><td>Cannot</td><td><code>Future.cancel(true)</code></td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>Production bug of the year:</b> <code>submit()</code> <b>silently swallows</b> exceptions. A task can fail forever and you never see a stack trace unless you call <code>future.get()</code>. <code>execute()</code>'s exceptions surface on stderr via the uncaught handler.</div>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// submit() = execute() + Future + swallowed exception</span>
+<span class="ty">Future</span>&lt;?&gt; f = executor.submit(() -&gt; {
+    <span class="kw">throw new</span> <span class="ty">RuntimeException</span>(<span class="st">"Boom!"</span>);
+});
+<span class="ty">Thread</span>.sleep(<span class="kw">200</span>);
+<span class="cm">// ...nothing printed. The failure is INVISIBLE.</span>
+
+<span class="kw">try</span> {
+    f.get();                       <span class="cm">// NOW it surfaces</span>
+} <span class="kw">catch</span> (<span class="ty">ExecutionException</span> e) {
+    e.getCause();                  <span class="cm">// → RuntimeException Boom!</span>
+}
+
+<span class="cm">// Callable → Future carries a value; cancel is possible</span>
+<span class="ty">Future</span>&lt;<span class="ty">String</span>&gt; c = executor.submit(() -&gt; <span class="st">"hi"</span>);
+c.get();                           <span class="cm">// "hi"</span>
+c.cancel(<span class="kw">true</span>);                    <span class="cm">// mayInterruptIfRunning</span></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== F · REJECTION POLICIES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Rejection policies — what happens when the pool is full</h2><span class="tag">RejectedExecutionHandler</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">meta · default</div>
+        <h3>AbortPolicy</h3>
+        <p>Throws <code>RejectedExecutionException</code> to the caller. This is the <b>default</b> when you build a raw <code>ThreadPoolExecutor</code>.</p>
+        <p class="muted">Caller must <code>try/catch</code> — see <code>RejectionPolicy.java</code>.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">meta · backpressure</div>
+        <h3>CallerRunsPolicy</h3>
+        <p>The <b>submitting thread</b> runs the task itself. Natural throttle — the producer slows down because it is busy executing.</p>
+        <p class="muted">Best for graceful degradation under overload.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">meta · lossy</div>
+        <h3>DiscardPolicy</h3>
+        <p>Silently drops the new task. No exception, no log. Dangerous unless loss is truly acceptable.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">meta · lossy</div>
+        <h3>DiscardOldestPolicy</h3>
+        <p>Evicts the <b>oldest queued</b> task, then retries the new one. Keeps freshest work — bad if order matters.</p>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// RejectionPolicy.java — default AbortPolicy in action</span>
+<span class="ty">ExecutorService</span> service = <span class="kw">new</span> <span class="ty">ThreadPoolExecutor</span>(<span class="kw">10</span>, <span class="kw">100</span>, <span class="kw">120</span>,
+        <span class="ty">TimeUnit</span>.SECONDS, <span class="kw">new</span> <span class="ty">ArrayBlockingQueue</span>&lt;&gt;(<span class="kw">300</span>));
+<span class="kw">try</span> {
+    service.execute(<span class="kw">new</span> <span class="ty">Task</span>());
+} <span class="kw">catch</span> (<span class="ty">RejectedExecutionException</span> e) {   <span class="cm">// thrown when 100 threads + 300 queued are all busy</span>
+    <span class="ty">System</span>.err.println(<span class="st">"Task Rejected"</span> + e.getMessage());
+}</pre>
+  </section>
+
+  <!-- ===================== G · LIFECYCLE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Graceful shutdown lifecycle</h2><span class="tag">ThreadPoolLifeCycle.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// ThreadPoolLifeCycle.java</span>
+executorService.shutdown();          <span class="cm">// no NEW tasks; drains running+queued</span>
+
+executorService.execute(<span class="kw">new</span> <span class="ty">Task</span>());  <span class="cm">// after shutdown → RejectedExecutionException</span>
+
+executorService.isShutdown();        <span class="cm">// true — shutdown has begun</span>
+executorService.isTerminated();      <span class="cm">// true only when ALL tasks finished</span>
+
+<span class="cm">// block up to timeout for graceful drain</span>
+executorService.awaitTermination(<span class="kw">10</span>, <span class="ty">TimeUnit</span>.SECONDS);
+
+<span class="cm">// force stop: interrupts running, RETURNS queued-but-unstarted</span>
+<span class="ty">List</span>&lt;<span class="ty">Runnable</span>&gt; pending = executorService.shutdownNow();</pre>
+      </div>
+      <div class="memmap">
+        <div class="region" style="border-color:#2a5f7a;background:rgba(56,189,248,.05)">
+          <span class="rlabel">State transitions <span class="sharetag">one-way</span></span>
+          <div class="obj">
+            <div class="seg"><b>RUNNING</b> <small>— accepts new tasks, processes queue</small></div>
+            <div class="seg"><b>SHUTDOWN</b> <small>— shutdown(): rejects new, finishes queued</small></div>
+            <div class="seg"><b>STOP</b> <small>— shutdownNow(): interrupts running, drops queue</small></div>
+            <div class="seg"><b>TIDYING → TERMINATED</b> <small>— isTerminated() flips true</small></div>
+          </div>
+        </div>
+        <div class="callout"><b>The canonical safe-shutdown idiom:</b> <code>shutdown()</code> → <code>awaitTermination(t)</code> → if still not terminated, <code>shutdownNow()</code>. A bare <code>shutdown()</code> without awaiting does <b>not</b> block your <code>main</code> from exiting mid-work.</div>
+      </div>
+    </div>
+    <div class="callout tip"><b>shutdown vs shutdownNow:</b> <code>shutdown()</code> = polite (let running + queued finish, no new). <code>shutdownNow()</code> = aggressive (interrupt running threads, discard queue, and <b>return</b> the un-started tasks so you can log/re-submit them).</div>
+  </section>
+
+  <!-- ===================== H · SIZING RECIPE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Sizing a pool + submitting work</h2><span class="tag">Task.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// Task.java — size from available cores</span>
+<span class="kw">int</span> count = <span class="ty">Runtime</span>.getRuntime().availableProcessors();
+<span class="ty">ExecutorService</span> pool = <span class="ty">Executors</span>.newFixedThreadPool(count);
+pool.execute(<span class="kw">new</span> <span class="ty">Task</span>());   <span class="cm">// Task implements Runnable</span></pre>
+        <div class="callout tip"><b>Sizing rule of thumb:</b> CPU-bound → <code>N = cores (or cores+1)</code>. IO-bound → <code>N = cores × (1 + wait/compute)</code>, i.e. many more threads since they block. Measure, don't guess.</div>
+      </div>
+      <div class="card">
+        <div class="kicker">Why a pool at all?</div>
+        <h3>Pool vs. <code>new Thread()</code></h3>
+        <ul class="tight">
+          <li><b>Reuse:</b> thread creation is expensive (~1MB stack + OS call); pools amortise it.</li>
+          <li><b>Bounding:</b> caps concurrency so you don't spawn 10 000 threads under load.</li>
+          <li><b>Queueing + backpressure:</b> smooths bursts instead of crashing.</li>
+          <li><b>Lifecycle:</b> one place to <code>shutdown()</code> everything cleanly.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== I · RUN IT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Run it — repo file map</h2><span class="tag">interview.level3_multithreading.executors</span></div>
+    <div class="run" style="margin-bottom:10px">mvn compile&nbsp;&nbsp;·&nbsp;&nbsp;java --enable-preview -cp target/classes interview.level3_multithreading.executors.&lt;Class&gt;</div>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>submit vs execute · Future · silent exceptions · cancel</td><td><code>SubmitVsExecute</code></td><td><code>interview.level3_multithreading.executors</code></td></tr>
+        <tr><td>Raw ThreadPoolExecutor · core/max/queue · AbortPolicy</td><td><code>RejectionPolicy</code></td><td><code>interview.level3_multithreading.executors</code></td></tr>
+        <tr><td>Pool types · fixed/cached/scheduled/single · scheduling</td><td><code>TypesOfPool</code></td><td><code>interview.level3_multithreading.executors</code></td></tr>
+        <tr><td>Lifecycle · shutdown / awaitTermination / shutdownNow</td><td><code>ThreadPoolLifeCycle</code></td><td><code>interview.level3_multithreading.executors</code></td></tr>
+        <tr><td>Simple Runnable + core-count sizing</td><td><code>Task</code></td><td><code>interview.level3_multithreading.executors</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== J · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>Rapid-fire gotchas</h2><span class="tag">Last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Sizing &amp; admission</div>
+        <h3>Pool mechanics</h3>
+        <ul class="tight">
+          <li>Order is <b>core → queue → max → reject</b>, never core → max → queue.</li>
+          <li><b>Unbounded queue</b> (Fixed/Single default) makes <code>maximumPoolSize</code> a no-op.</li>
+          <li><code>newCachedThreadPool</code> can spawn threads without limit → OOM.</li>
+          <li>Non-core threads die after <code>keepAliveTime</code>; core threads stay unless <code>allowCoreThreadTimeOut(true)</code>.</li>
+          <li>Capacity before rejection = <code>maximumPoolSize + queueCapacity</code>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Submitting &amp; stopping</div>
+        <h3>API traps</h3>
+        <ul class="tight">
+          <li><code>submit()</code> hides exceptions until <code>future.get()</code> — <code>execute()</code> shows them.</li>
+          <li>Default handler is <b>AbortPolicy</b> (throws) — wrap <code>execute()</code> in try/catch or set a handler.</li>
+          <li><code>shutdown()</code> alone doesn't wait — pair with <code>awaitTermination()</code>.</li>
+          <li><code>shutdownNow()</code> interrupts running tasks and <b>returns</b> the queued ones.</li>
+          <li><code>scheduleAtFixedRate</code> slips to back-to-back runs if one overruns the period (never concurrent); <code>fixedDelay</code> always leaves a gap.</li>
+          <li>Always <code>shutdown()</code> — non-daemon pool threads keep the JVM alive.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #10 · Level 3 · Concurrency (Senior) · Topic: Executors &amp; Thread Pools<br>
+    Source: <code>src/main/java/interview/level3_multithreading/executors/</code>
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Streams Pipeline — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Streams Pipeline</h1>
+    <div class="sub">A lazy assembly line: <b>source → intermediate → terminal</b>. Nothing runs until the terminal pulls — then elements flow through one at a time.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 2 · Java 8</span>
+      <span class="badge">Functional Java</span>
+      <span class="badge">Java 21 (--enable-preview)</span>
+      <span class="badge">14 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Source (create the stream)</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Intermediate (lazy, chainable)</span>
+      <span><i class="dot" style="background:var(--old)"></i> Terminal (triggers, one-shot)</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Primitive streams (IntStream…)</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Parallel (ForkJoinPool)</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Gotcha / rule</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — a stream is a pipeline, not a collection</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">Source</div><small><code>list.stream()</code> · <code>Stream.of()</code> · <code>IntStream.range()</code></small></div>
+      <div class="step surv"><div class="box">Intermediate ×N</div><small><b>lazy</b> · <code>filter</code> <code>map</code> <code>flatMap</code> <code>sorted</code> <code>peek</code> · returns a Stream</small></div>
+      <div class="step surv"><div class="box">Intermediate</div><small>chain as many as you like — still nothing runs yet</small></div>
+      <div class="step old"><div class="box">Terminal</div><small><b>triggers</b> the whole pipeline · <code>collect</code> <code>reduce</code> <code>forEach</code> <code>count</code> <code>findFirst</code></small></div>
+      <div class="step dead"><div class="box">Result</div><small>value / collection / Optional · stream is now <b>consumed</b></small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> intermediate operations only <i>describe</i> work and return a new stream; the terminal operation walks each element through the whole chain <i>once</i>, element-by-element (not stage-by-stage). No terminal = nothing executes. A stream carries no data and can be consumed <b>only once</b>. <span class="run">→ StreamReuseAndLaziness.java</span></div>
+  </section>
+
+  <!-- ===================== B · LAZINESS + REUSE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Laziness, short-circuiting &amp; single-use</h2><span class="tag">Q15 · the core mental model</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q15 — Can a stream be reused?</div>
+        <h3>No. One terminal op and it's closed.</h3>
+        <p class="muted">A stream is a pipeline, not a data structure — it stores nothing. A second terminal op throws <code>IllegalStateException: stream has already been operated upon or closed</code>. Fix: re-create from source, or wrap in a <code>Supplier&lt;Stream&gt;</code>.</p>
+<pre class="code"><span class="ty">Stream</span>&lt;<span class="ty">String</span>&gt; s = names.stream().filter(n -&gt; n.length() &gt; <span class="st">3</span>);
+s.count();                       <span class="cm">// OK — first terminal</span>
+s.forEach(System.out::println);  <span class="cm">// throws IllegalStateException</span>
+
+<span class="cm">// Fix: a fresh pipeline per use</span>
+<span class="ty">Supplier</span>&lt;<span class="ty">Stream</span>&lt;<span class="ty">String</span>&gt;&gt; sup =
+        () -&gt; names.stream().filter(n -&gt; n.length() &gt; <span class="st">3</span>);
+sup.get().count();
+sup.get().forEach(System.out::println);   <span class="cm">// each call = new stream</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Laziness &amp; short-circuit</div>
+        <h3>Elements flow one at a time — and it can stop early</h3>
+        <p class="muted">Intermediates don't run when declared. On a terminal, each element is pushed <i>all the way through</i> before the next starts — so <code>findFirst</code>/<code>limit</code>/<code>anyMatch</code> can abandon the rest of the source.</p>
+<pre class="code">names.stream()
+     .filter(n -&gt; { <span class="cm">// prints "Checking: X" per element</span>
+         System.out.println(<span class="st">"Checking: "</span> + n);
+         <span class="kw">return</span> n.startsWith(<span class="st">"A"</span>);
+     })
+     .findFirst();  <span class="cm">// stops at first "A" — "Bob" never checked</span></pre>
+        <div class="callout"><b>Prove it:</b> declaring a <code>map/filter</code> chain with no terminal prints <b>nothing</b>. Add <code>.collect()</code> and the interleaved <code>filter:/map:</code> lines appear per element. <span class="run">→ StreamReuseAndLaziness.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== C · OP CATALOG ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Operation catalog — which bucket is it in?</h2><span class="tag">Intermediate vs Terminal</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker" style="color:var(--survivor)">Intermediate — lazy, return a Stream</div>
+        <h3>Describe work, chainable</h3>
+        <p><span class="pill">map</span><span class="pill">flatMap</span><span class="pill">filter</span><span class="pill">distinct</span><span class="pill">sorted</span><span class="pill">limit</span><span class="pill">skip</span><span class="pill">peek</span><span class="pill">mapToObj</span><span class="pill">mapToInt</span><span class="pill">boxed</span></p>
+        <p class="muted"><b>Stateless</b> (map, filter, peek) process each element independently. <b>Stateful</b> (sorted, distinct, limit, skip) need to see other elements — they buffer and hurt parallelism.</p>
+      </div>
+      <div class="card">
+        <div class="kicker" style="color:var(--old)">Terminal — eager, trigger the pipeline</div>
+        <h3>Produce a result, close the stream</h3>
+        <p><span class="pill">collect</span><span class="pill">reduce</span><span class="pill">forEach</span><span class="pill">forEachOrdered</span><span class="pill">count</span><span class="pill">sum</span><span class="pill">min/max</span><span class="pill">findFirst</span><span class="pill">findAny</span><span class="pill">anyMatch</span><span class="pill">toList</span></p>
+        <p class="muted"><b>Short-circuiting</b> terminals (<code>findFirst</code>, <code>findAny</code>, <code>anyMatch</code>, <code>allMatch</code>) may not consume the whole source. Everything else is exhaustive.</p>
+      </div>
+    </div>
+    <div class="callout tip"><b>Interview tell:</b> the return type gives it away — an intermediate returns <code>Stream&lt;T&gt;</code> (or a primitive stream), a terminal returns anything else (a value, collection, <code>Optional</code>, or <code>void</code> for <code>forEach</code>).</div>
+  </section>
+
+  <!-- ===================== D · map vs flatMap ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>map vs flatMap — one-to-one vs one-to-many + flatten</h2><span class="tag">Q7 · top-3 asked</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">The shapes</div>
+        <table>
+          <thead><tr><th></th><th><code>map</code></th><th><code>flatMap</code></th></tr></thead>
+          <tbody>
+            <tr><td>Mapper returns</td><td>one value <code>R</code></td><td>a <code>Stream&lt;R&gt;</code> per element</td></tr>
+            <tr><td>Cardinality</td><td>one → one</td><td>one → many</td></tr>
+            <tr><td>Result</td><td><code>Stream&lt;R&gt;</code></td><td><code>Stream&lt;R&gt;</code> (flattened)</td></tr>
+            <tr><td>Use when</td><td>transform each element</td><td>collection-per-element you want merged</td></tr>
+          </tbody>
+        </table>
+        <p class="muted">Wrong tool: <code>users.stream().map(User::getEmail)</code> gives <code>List&lt;List&lt;String&gt;&gt;</code> — nested. <code>flatMap(u -&gt; u.getEmail().stream())</code> gives one flat <code>List&lt;String&gt;</code>.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Real repo example — User emails</div>
+<pre class="code"><span class="cm">// map: each User → its one phone (1:1)</span>
+users.stream().map(<span class="ty">User</span>::getPhone)...   <span class="cm">// List&lt;String&gt;</span>
+
+<span class="cm">// map on a list-valued field → nested (usually wrong)</span>
+users.stream().map(<span class="ty">User</span>::getEmail)...   <span class="cm">// List&lt;List&lt;String&gt;&gt;</span>
+
+<span class="cm">// flatMap: each User → stream of its emails, merged</span>
+users.stream()
+     .flatMap(u -&gt; u.getEmail().stream())
+     .collect(<span class="ty">Collectors</span>.toList());     <span class="cm">// List&lt;String&gt; flat</span>
+
+<span class="cm">// classic: sentences → words</span>
+sentences.stream()
+     .flatMap(s -&gt; <span class="ty">Arrays</span>.stream(s.split(<span class="st">" "</span>)))
+     .collect(<span class="ty">Collectors</span>.toList());</pre>
+        <p class="muted"><span class="run">→ MapVsFlatMap.java · Stream_QA.java (User emails, student contacts)</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · reduce ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>reduce — fold everything into one value</h2><span class="tag">Q10 · three forms</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">The three overloads</div>
+        <table>
+          <thead><tr><th>Form</th><th>Signature</th><th>Returns</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td><code>reduce(BinaryOperator)</code></td><td><code>Optional&lt;T&gt;</code> — no identity, may be empty</td></tr>
+            <tr><td>2</td><td><code>reduce(identity, BinaryOperator)</code></td><td><code>T</code> — has a default</td></tr>
+            <tr><td>3</td><td><code>reduce(identity, accumulator, combiner)</code></td><td><code>U</code> — type change &amp; parallel merge</td></tr>
+          </tbody>
+        </table>
+        <p class="muted"><b>Identity rules:</b> sum→<code>0</code>, product→<code>1</code>, concat→<code>""</code>. Max/min have no natural identity → use form 1 and get an <code>Optional</code>. On an empty stream form 1 returns <code>Optional.empty()</code>, form 2 returns the identity.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Repo example — all three forms</div>
+<pre class="code"><span class="cm">// Form 1 — Optional, no identity</span>
+nums.stream().reduce((a, b) -&gt; a + b);   <span class="cm">// Optional&lt;Integer&gt;</span>
+nums.stream().reduce(<span class="ty">Integer</span>::max);       <span class="cm">// Optional max</span>
+
+<span class="cm">// Form 2 — identity → plain T</span>
+nums.stream().reduce(<span class="st">0</span>, <span class="ty">Integer</span>::sum);       <span class="cm">// 15</span>
+nums.stream().reduce(<span class="st">1</span>, (a, b) -&gt; a * b);   <span class="cm">// product 120</span>
+
+<span class="cm">// Form 3 — accumulator changes type; combiner merges</span>
+words.stream().reduce(
+     <span class="st">0</span>,                              <span class="cm">// identity (Integer)</span>
+     (len, str) -&gt; len + str.length(),  <span class="cm">// Integer + String</span>
+     <span class="ty">Integer</span>::sum);                   <span class="cm">// merge partials (parallel)</span></pre>
+        <p class="muted"><b>Combiner</b> only fires in parallel — but it must be provided in form 3 and be consistent with the accumulator. <span class="run">→ ReduceDemo.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== F · collect / groupingBy ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>collect &amp; groupingBy — the workhorse terminal</h2><span class="tag">Q on Collectors · most useful in practice</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Highest-paid employee per department</div>
+<pre class="code"><span class="cm">// Approach 1 → Map&lt;String, Optional&lt;Employee&gt;&gt;</span>
+employees.stream().collect(
+   <span class="ty">Collectors</span>.groupingBy(<span class="ty">Employee</span>::getDepartment,
+      <span class="ty">Collectors</span>.reducing(
+          <span class="ty">BinaryOperator</span>.maxBy(bySalary))));
+
+<span class="cm">// Approach 2 → Map&lt;String, Employee&gt; (unwrap Optional)</span>
+employees.stream().collect(
+   <span class="ty">Collectors</span>.groupingBy(<span class="ty">Employee</span>::getDepartment,
+      <span class="ty">Collectors</span>.collectingAndThen(
+          <span class="ty">Collectors</span>.maxBy(
+             <span class="ty">Comparator</span>.comparingDouble(<span class="ty">Employee</span>::getSalary)),
+          <span class="ty">Optional</span>::get)));</pre>
+        <p class="muted"><code>collectingAndThen(maxBy, Optional::get)</code> is the idiom to drop the wrapping <code>Optional</code> in a grouped map. <span class="run">→ Stream_QA.java</span></p>
+      </div>
+      <div class="card">
+        <div class="kicker">The groupingBy family (from Stream_QA)</div>
+        <table>
+          <thead><tr><th>Goal</th><th>Downstream collector</th></tr></thead>
+          <tbody>
+            <tr><td>Group students by dept</td><td><code>groupingBy(Student::getDept)</code></td></tr>
+            <tr><td>Count per dept</td><td><code>groupingBy(getDept, counting())</code></td></tr>
+            <tr><td>Avg age per gender</td><td><code>groupingBy(getGender, averagingInt(getAge))</code></td></tr>
+            <tr><td>Top rank per dept</td><td><code>groupingBy(getDept, minBy(byRank))</code></td></tr>
+            <tr><td>Char frequency</td><td><code>groupingBy(identity(), counting())</code></td></tr>
+          </tbody>
+        </table>
+        <div class="callout tip"><b>Char-frequency one-liner:</b> <code>input.chars().mapToObj(c-&gt;(char)c).filter(Character::isLetter).collect(groupingBy(identity(), counting()))</code> → <code>Map&lt;Character,Long&gt;</code>. A classic whiteboard question.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== G · findFirst vs findAny ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>findFirst vs findAny</h2><span class="tag">Q13</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <table>
+          <thead><tr><th></th><th><code>findFirst()</code></th><th><code>findAny()</code></th></tr></thead>
+          <tbody>
+            <tr><td>Returns</td><td>first in encounter order</td><td>any matching element</td></tr>
+            <tr><td>Sequential</td><td>deterministic</td><td>same as findFirst (also first)</td></tr>
+            <tr><td>Parallel</td><td>deterministic, may be slower</td><td>non-deterministic, faster</td></tr>
+            <tr><td>Both return</td><td colspan="2"><code>Optional&lt;T&gt;</code> · both short-circuit</td></tr>
+          </tbody>
+        </table>
+        <p class="muted"><b>Rule:</b> need a deterministic first → <code>findFirst</code>. Just need existence / any match → <code>findAny</code> (cheaper in parallel because there's no ordering constraint).</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Why parallel differs</div>
+<pre class="code"><span class="cm">// sequential — both return 5 (first &gt;4)</span>
+nums.stream().filter(n -&gt; n &gt; <span class="st">4</span>).findFirst();  <span class="cm">// 5</span>
+nums.stream().filter(n -&gt; n &gt; <span class="st">4</span>).findAny();    <span class="cm">// 5</span>
+
+<span class="cm">// parallel — findAny may vary run to run</span>
+nums.parallelStream().filter(n -&gt; n &gt; <span class="st">4</span>).findFirst(); <span class="cm">// still 5</span>
+nums.parallelStream().filter(n -&gt; n &gt; <span class="st">4</span>).findAny();   <span class="cm">// 5,8,9…</span></pre>
+        <p class="muted"><code>findFirst</code> must coordinate across threads to guarantee the earliest element; <code>findAny</code> returns whatever any thread finds. <span class="run">→ FindFirstVsFindAny.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== H · primitive streams / mapToObj ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Primitive streams &amp; mapToObj — dodging autoboxing</h2><span class="tag">Q20</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Conversions cheat-sheet</div>
+        <table>
+          <thead><tr><th>From → To</th><th>Method</th></tr></thead>
+          <tbody>
+            <tr><td><code>IntStream</code> → <code>Stream&lt;T&gt;</code></td><td><code>mapToObj(i -&gt; …)</code></td></tr>
+            <tr><td><code>IntStream</code> → <code>Stream&lt;Integer&gt;</code></td><td><code>boxed()</code></td></tr>
+            <tr><td><code>Stream&lt;T&gt;</code> → <code>IntStream</code></td><td><code>mapToInt(T -&gt; int)</code></td></tr>
+            <tr><td><code>String</code> → <code>IntStream</code></td><td><code>chars()</code></td></tr>
+          </tbody>
+        </table>
+        <p class="muted">Primitive streams (<code>IntStream</code>/<code>LongStream</code>/<code>DoubleStream</code>) exist for speed — no <code>Integer</code> boxing per element — and add numeric terminals like <code>sum()</code>, <code>average()</code>, <code>summaryStatistics()</code> that <code>Stream&lt;Integer&gt;</code> lacks.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Repo example — why it matters</div>
+<pre class="code"><span class="cm">// int → String / int → object</span>
+<span class="ty">IntStream</span>.rangeClosed(<span class="st">1</span>, <span class="st">16</span>)
+     .mapToObj(i -&gt; <span class="ty">String</span>.format(<span class="st">"0x%02X"</span>, i))...;
+<span class="ty">IntStream</span>.range(<span class="st">0</span>, names.length)
+     .mapToObj(i -&gt; <span class="kw">new</span> <span class="ty">IndexedName</span>(i, names[i]))...;
+
+<span class="cm">// sum() lives on IntStream, not Stream&lt;Integer&gt;</span>
+<span class="ty">List</span>.of(<span class="st">"Java"</span>,<span class="st">"is"</span>,<span class="st">"awesome"</span>).stream()
+     .mapToInt(<span class="ty">String</span>::length).sum();
+
+<span class="cm">// boxing is the slow path:</span>
+<span class="ty">IntStream</span>.rangeClosed(<span class="st">1</span>, <span class="st">1_000_000</span>).sum();          <span class="cm">// fast</span>
+<span class="ty">IntStream</span>.rangeClosed(<span class="st">1</span>, <span class="st">1_000_000</span>)
+     .boxed().reduce(<span class="st">0</span>, <span class="ty">Integer</span>::sum);              <span class="cm">// slower (boxes)</span></pre>
+        <p class="muted"><span class="run">→ MapToObjDemo.java · StreamCreation.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== I · parallel ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Parallel streams &amp; when NOT to</h2><span class="tag">Q8 · the danger zone</span></div>
+    <div class="memmap">
+      <div class="row">
+        <div class="region" style="flex:1;border-color:#2f6f66;background:rgba(45,212,191,.05)">
+          <span class="rlabel">Use parallel WHEN <span class="sharetag">✅</span></span>
+          <div class="zone eden"><b>Green-light checklist</b>
+            <ul class="tight" style="margin-top:6px">
+              <li>Large dataset (10,000+ elements)</li>
+              <li>CPU-bound work, no I/O, no blocking</li>
+              <li>Stateless &amp; independent per element</li>
+              <li>Splittable source (<code>ArrayList</code>, array, <code>IntStream.range</code>)</li>
+              <li>Reduction is associative (<code>reduce</code>/<code>collect</code>)</li>
+            </ul>
+          </div>
+        </div>
+        <div class="region" style="flex:1;border-color:#7a3b48;background:rgba(251,113,133,.05)">
+          <span class="rlabel">Do NOT parallelize WHEN <span class="sharetag">❌</span></span>
+          <div class="zone meta"><b>Red-light checklist</b>
+            <ul class="tight" style="margin-top:6px">
+              <li>Small datasets — coordination overhead &gt; benefit</li>
+              <li>I/O / blocking — threads park, no speedup</li>
+              <li>Order-dependent logic (or you pay for <code>forEachOrdered</code>)</li>
+              <li>Shared mutable state → <b>race conditions</b></li>
+              <li><code>LinkedList</code> — poor splittability</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="callout"><b>Shared-mutable-state trap:</b> <code>numbers.parallelStream().forEach(arrayList::add)</code> races — final size may be <b>&lt; 10</b> or throw. Fixes, worst→best: a thread-safe collection (<code>CopyOnWriteArrayList</code>), or <b>just use <code>collect()</code></b> which merges per-thread containers safely. <span class="run">→ ParallelStreamDemo.java</span></div>
+      <p class="muted" style="margin-top:4px">Parallel streams run on the shared <code>ForkJoinPool.commonPool()</code> — default parallelism = <code>availableProcessors() - 1</code>. One blocking task can starve <i>every</i> parallel stream in the JVM. Prefer <code>forEachOrdered</code> only if you truly need encounter order.</p>
+    </div>
+  </section>
+
+  <!-- ===================== J · peek ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>peek — debug the pipeline, don't drive it</h2><span class="tag">Q16</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">What it is</div>
+        <h3><code>Stream&lt;T&gt; peek(Consumer)</code></h3>
+        <p class="muted">Intermediate op that runs a side-effect on each element and passes it through unchanged. Its <i>intended</i> use is observing what flows through each stage while debugging.</p>
+<pre class="code">names.stream()
+   .peek(n -&gt; log(<span class="st">"orig: "</span> + n))
+   .filter(n -&gt; n.length() &gt; <span class="st">3</span>)
+   .peek(n -&gt; log(<span class="st">"kept: "</span> + n))
+   .map(<span class="ty">String</span>::toUpperCase)
+   .collect(<span class="ty">Collectors</span>.toList());</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">The five gotchas (from the header)</div>
+        <ul class="tight">
+          <li><b>Lazy</b> — a <code>peek</code> with no terminal prints nothing.</li>
+          <li><b>Parallel</b> — peek order is non-deterministic.</li>
+          <li><b>Not for prod side-effects</b> — use <code>forEach</code> (terminal) instead.</li>
+          <li><b>May be optimized away</b> — the JVM can skip peek if the result isn't needed (e.g. <code>count()</code> on a sized source). Not guaranteed to run.</li>
+          <li><b>Observe, don't mutate</b> — never change elements inside peek.</li>
+        </ul>
+        <div class="callout"><b>peek vs forEach:</b> <code>peek</code> is intermediate (returns the stream, chainable); <code>forEach</code> is terminal (returns <code>void</code>, ends the chain).</div>
+        <p class="muted"><span class="run">→ PeekDemo.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== K · creation + collectors result types ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">K</span><h2>Making streams &amp; choosing the result list</h2><span class="tag">Q14 · Q18</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q14 — ways to create a stream</div>
+        <table>
+          <thead><tr><th>Source</th><th>Note</th></tr></thead>
+          <tbody>
+            <tr><td><code>coll.stream()</code></td><td>from an existing collection</td></tr>
+            <tr><td><code>Stream.of(a,b,c)</code></td><td>from loose elements / an array</td></tr>
+            <tr><td><code>Arrays.stream(arr)</code></td><td>preferred for arrays (supports range)</td></tr>
+            <tr><td><code>Stream.generate(sup)</code></td><td>infinite — must <code>limit()</code></td></tr>
+            <tr><td><code>Stream.iterate(seed,f)</code></td><td>infinite; 3-arg form (Java 9) is bounded</td></tr>
+            <tr><td><code>IntStream.range(1,5)</code></td><td>1..4 · <code>rangeClosed</code> = 1..5</td></tr>
+            <tr><td><code>"hi".chars()</code></td><td><code>IntStream</code> of code points</td></tr>
+          </tbody>
+        </table>
+        <p class="muted"><span class="run">→ StreamCreation.java · Stream_Excercise.java</span></p>
+      </div>
+      <div class="card">
+        <div class="kicker">Q18 — which "to list" gives what?</div>
+        <table>
+          <thead><tr><th>Method</th><th>Mutable?</th><th>Nulls?</th></tr></thead>
+          <tbody>
+            <tr><td><code>Collectors.toList()</code></td><td>mutable <code>ArrayList</code></td><td>allows</td></tr>
+            <tr><td><code>Collectors.toUnmodifiableList()</code> <span class="pill">J10</span></td><td>immutable</td><td><b>rejects</b> (NPE)</td></tr>
+            <tr><td><code>Stream.toList()</code> <span class="pill">J16</span></td><td>immutable</td><td>allows</td></tr>
+            <tr><td><code>Collections.unmodifiableList(l)</code></td><td>unmodifiable <b>view</b></td><td>allows</td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>View trap:</b> <code>Collections.unmodifiableList</code> is a live view — mutating the backing list <i>is</i> visible through it. <code>Stream.toList()</code> and <code>toUnmodifiableList()</code> are true immutable snapshots. <span class="run">→ UnmodifiableListDemo.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== L · RUN THE REPO ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">L</span><h2>Run it — repo file map</h2><span class="tag">interview.level2_java8.streams</span></div>
+    <div class="card">
+      <p class="muted mono">mvn compile &nbsp;·&nbsp; java --enable-preview -cp target/classes interview.level2_java8.streams.&lt;Class&gt;</p>
+      <table>
+        <thead><tr><th>Concept (canvas §)</th><th>Class</th><th>Package</th></tr></thead>
+        <tbody>
+          <tr><td>Laziness, reuse, short-circuit (A,B)</td><td>StreamReuseAndLaziness</td><td><code>streams</code></td></tr>
+          <tr><td>map vs flatMap (D)</td><td>MapVsFlatMap</td><td><code>streams</code></td></tr>
+          <tr><td>reduce — three forms (E)</td><td>ReduceDemo</td><td><code>streams</code></td></tr>
+          <tr><td>groupingBy / collect patterns (F)</td><td>Stream_QA</td><td><code>streams</code></td></tr>
+          <tr><td>findFirst vs findAny (G)</td><td>FindFirstVsFindAny</td><td><code>streams</code></td></tr>
+          <tr><td>primitive streams &amp; mapToObj (H)</td><td>MapToObjDemo</td><td><code>streams</code></td></tr>
+          <tr><td>parallel &amp; race conditions (I)</td><td>ParallelStreamDemo</td><td><code>streams</code></td></tr>
+          <tr><td>peek &amp; its gotchas (J)</td><td>PeekDemo</td><td><code>streams</code></td></tr>
+          <tr><td>stream creation (K)</td><td>StreamCreation · Stream_Excercise</td><td><code>streams</code></td></tr>
+          <tr><td>toList variants (K)</td><td>UnmodifiableListDemo</td><td><code>streams</code></td></tr>
+          <tr><td>domain classes (data)</td><td>Employee · Student · User</td><td><code>streams</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===================== M · GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">M</span><h2>Rapid-fire gotchas</h2><span class="tag">Say these out loud</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <ul class="tight">
+          <li><b>No terminal, no work.</b> A chain of intermediates alone executes nothing.</li>
+          <li><b>One shot.</b> Reusing a consumed stream → <code>IllegalStateException</code>; wrap in <code>Supplier&lt;Stream&gt;</code>.</li>
+          <li><b>Elements flow whole, not stage-by-stage.</b> That's why short-circuit ops can skip the rest of the source.</li>
+          <li><b>reduce identity must be neutral</b> (<code>0</code> for +, <code>1</code> for ×, <code>""</code> for concat) or parallel results go wrong.</li>
+          <li><b>sum()/average() live on primitive streams</b>, not <code>Stream&lt;Integer&gt;</code> — use <code>mapToInt</code>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <ul class="tight">
+          <li><b>Never mutate shared state in <code>forEach</code>/<code>peek</code></b> on a parallel stream — use <code>collect</code>/<code>reduce</code>.</li>
+          <li><b>parallelStream shares the common pool</b> — a blocking element starves every other parallel stream.</li>
+          <li><b>findAny is non-deterministic in parallel</b>; use <code>findFirst</code> when order matters.</li>
+          <li><b><code>peek</code> can be dropped by the JVM</b> — never rely on it for real side effects.</li>
+          <li><b><code>Collections.unmodifiableList</code> is a view</b>, not a copy; prefer <code>Stream.toList()</code> for a snapshot.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <b>Streams Pipeline</b> — Canvas #07 · Level 2 (Java 8) ·
+    Source: <code>src/main/java/interview/level2_java8/streams</code> ·
+    Java Interview Prep repo.
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Java Interview Canvases — Hub</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <h1>Java Interview Canvases</h1>
+    <div class="sub">Visual, grounded study sheets for the Java Interview Prep repo — one canvas per topic, 7 levels from Core Java to Java 25/26. Scan before an interview; each canvas links back to the runnable classes it covers.</div>
+    <div class="badges">
+      <span class="badge">19 canvases</span>
+      <span class="badge lvl">7 levels</span>
+      <span class="badge">149 source files</span>
+      <span class="badge">Java 21</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> concept</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> comparison</span>
+      <span><i class="dot" style="background:var(--old)"></i> deep dive</span>
+      <span><i class="dot" style="background:var(--gc)"></i> run-it map</span>
+      <span><i class="dot" style="background:var(--warn)"></i> gotchas</span>
+    </div>
+  </header>
+
+  <div class="lvlband">Level 1 · Core Java — Mid-Level</div>
+  <div class="hub">
+    <a class="tile" href="01-oop-inheritance.html"><div class="num">01</div><div class="tt">OOP &amp; Inheritance Model</div><div class="dd">Pillars, polymorphism &amp; dynamic dispatch, overload vs override, abstract vs interface, final/finally/finalize, equals/hashCode.</div></a>
+    <a class="tile" href="02-collections-internals.html"><div class="num">02</div><div class="tt">Collections Internals</div><div class="dd">HashMap buckets &amp; treeify, ConcurrentHashMap, TreeMap/PriorityQueue, fail-fast vs fail-safe, ArrayList vs LinkedList.</div></a>
+    <a class="tile" href="03-strings-and-pool.html"><div class="num">03</div><div class="tt">Strings &amp; the String Pool</div><div class="dd">Immutability, the pool + intern(), literal vs new String(), StringBuilder vs StringBuffer, char[] for passwords.</div></a>
+    <a class="tile" href="04-generics-and-erasure.html"><div class="num">04</div><div class="tt">Generics &amp; Type Erasure</div><div class="dd">Erasure, bounded types, PECS, wildcards, generic methods, invariance vs array covariance.</div></a>
+    <a class="tile" href="05-exceptions-control-flow.html"><div class="num">05</div><div class="tt">Exceptions &amp; Control Flow</div><div class="dd">Checked vs unchecked hierarchy, throw vs throws, try-catch-finally return flow, custom exceptions, try-with-resources.</div></a>
+    <a class="tile" href="06-immutability-equality-enums.html"><div class="num">06</div><div class="tt">Immutability, Equality, Enums &amp; Serialization</div><div class="dd">Immutable recipe &amp; defensive copies, equals/hashCode, advanced enums, serialization, Comparable vs Comparator.</div></a>
+  </div>
+
+  <div class="lvlband">Level 2 · Java 8 — Mid/Senior</div>
+  <div class="hub">
+    <a class="tile" href="07-streams-pipeline.html"><div class="num">07</div><div class="tt">Streams Pipeline</div><div class="dd">Lazy pipeline, map/flatMap/reduce/collect/groupingBy, parallel streams, findFirst vs findAny, stream reuse.</div></a>
+    <a class="tile" href="08-lambdas-functional.html"><div class="num">08</div><div class="tt">Lambdas, Functional Interfaces &amp; Optional</div><div class="dd">Lambda capture, Predicate/Function/Consumer/Supplier + composition, method references, Optional, java.time.</div></a>
+  </div>
+
+  <div class="lvlband">Level 3 · Multithreading &amp; Concurrency — Senior</div>
+  <div class="hub">
+    <a class="tile" href="09-jmm-thread-fundamentals.html"><div class="num">09</div><div class="tt">Java Memory Model &amp; Thread Fundamentals</div><div class="dd">Thread creation &amp; lifecycle, volatile &amp; visibility, happens-before, atomics/CAS, sleep vs wait, ThreadLocal.</div></a>
+    <a class="tile" href="10-executors-thread-pools.html"><div class="num">10</div><div class="tt">Executors &amp; Thread Pools</div><div class="dd">ThreadPoolExecutor internals, pool types &amp; risks, submit vs execute, rejection policies, shutdown lifecycle.</div></a>
+    <a class="tile" href="11-locks-synchronizers.html"><div class="num">11</div><div class="tt">Locks &amp; Synchronizers</div><div class="dd">ReentrantLock vs synchronized, ReadWriteLock, Condition, CountDownLatch, CyclicBarrier, Semaphore, Phaser.</div></a>
+    <a class="tile" href="12-completablefuture-forkjoin.html"><div class="num">12</div><div class="tt">CompletableFuture &amp; Fork/Join</div><div class="dd">thenApply vs thenCompose vs thenCombine, async variants, exception handling, ForkJoinPool work-stealing.</div></a>
+    <a class="tile" href="13-concurrency-patterns-pitfalls.html"><div class="num">13</div><div class="tt">Concurrency Patterns &amp; Pitfalls</div><div class="dd">Producer-consumer, deadlock (4 conditions, detect/prevent), wait/notify vs Lock/Condition, livelock/starvation.</div></a>
+  </div>
+
+  <div class="lvlband">Level 4 · Java 9–17 — Senior/Staff</div>
+  <div class="hub">
+    <a class="tile" href="14-modern-java-9-17.html"><div class="num">14</div><div class="tt">Modern Java Language Features</div><div class="dd">var, switch expressions, text blocks, records, sealed classes, pattern matching, stream/Optional enhancements, HttpClient, JPMS.</div></a>
+  </div>
+
+  <div class="lvlband">Level 5 · Java 17–21 — Staff</div>
+  <div class="hub">
+    <a class="tile" href="15-virtual-threads-loom.html"><div class="num">15</div><div class="tt">Virtual Threads &amp; Structured Concurrency</div><div class="dd">Project Loom: virtual vs platform threads, carrier mount/unmount, pinning, StructuredTaskScope, ScopedValue.</div></a>
+    <a class="tile" href="16-pattern-matching-records.html"><div class="num">16</div><div class="tt">Pattern Matching, Records &amp; Sequenced Collections</div><div class="dd">Pattern switch + guards, null handling, record patterns/deconstruction, sequenced collections, string templates.</div></a>
+  </div>
+
+  <div class="lvlband">Level 6 · JVM Internals — Staff/Principal</div>
+  <div class="hub">
+    <a class="tile" href="17-jvm-memory-and-gc.html"><div class="num">17</div><div class="tt">JVM Memory &amp; Garbage Collection</div><div class="dd">Memory areas, object anatomy, where each element is stored, generational GC, GC roots, collectors, escape analysis.</div></a>
+    <a class="tile" href="18-jvm-execution-classloading-jit.html"><div class="num">18</div><div class="tt">JVM Execution — Class Loading, JIT &amp; Diagnostics</div><div class="dd">Class loading lifecycle &amp; parent delegation, tiered JIT compilation, memory-leak patterns, OOM diagnosis, profiling.</div></a>
+  </div>
+
+  <div class="lvlband">Level 7 · Java 25/26 — Principal</div>
+  <div class="hub">
+    <a class="tile" href="19-valhalla-future.html"><div class="num">19</div><div class="tt">Project Valhalla &amp; Future Java</div><div class="dd">Identity vs value objects, primitive generics, stream gatherers, flexible constructors, compact source files, the roadmap.</div></a>
+  </div>
+
+  <footer>
+    Java Interview Prep — Study Canvases · one <code>.html</code> per topic, shared <code>assets/canvas.css</code> ·
+    open any canvas in a browser or in Cursor (Live Preview extension) · <code>Cmd/Ctrl+P</code> in the browser to export a canvas to PDF.
+  </footer>
+
+</div>
+</body>
+</html>

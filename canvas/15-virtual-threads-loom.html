@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Virtual Threads &amp; Structured Concurrency (Loom) — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Virtual Threads &amp; Structured Concurrency <span style="color:var(--muted);font-weight:400">— Project Loom</span></h1>
+    <div class="sub">Decouple the Java thread from the OS thread. Millions of cheap <code>virtual</code> threads ride a tiny pool of <code>carrier</code> (platform) threads, <b>mounting</b> to run and <b>unmounting</b> at every blocking point. Write simple blocking code that scales like async — then tie tasks together with <code>StructuredTaskScope</code> and pass context via <code>ScopedValue</code>.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 5 · Java 17→21</span>
+      <span class="badge">Staff</span>
+      <span class="badge">Java 21 (--enable-preview)</span>
+      <span class="badge">7 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Virtual thread · mount/unmount</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Carrier / platform thread</span>
+      <span><i class="dot" style="background:var(--old)"></i> Pinning (synchronized / JNI)</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Structured concurrency</span>
+      <span><i class="dot" style="background:var(--stack)"></i> ScopedValue vs ThreadLocal</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Scheduler flow</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — the life of a virtual thread</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">create VT</div><small>cheap: ~few-KB heap stack, no OS thread, no pooling</small></div>
+      <div class="step surv"><div class="box">mount on carrier</div><small>JVM schedules it onto a <b>ForkJoinPool</b> platform thread to run</small></div>
+      <div class="step old"><div class="box">hits blocking I/O</div><small><code>sleep</code> / socket / lock → <b>unmount</b>, carrier freed for another VT</small></div>
+      <div class="step eden"><div class="box">I/O completes</div><small><b>re-mount</b> onto <i>any</i> available carrier &amp; resume</small></div>
+      <div class="step dead"><div class="box">task ends</div><small>VT is discarded — no reuse, no cleanup cost</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> Virtual threads make the simple <b>thread-per-request</b> model scale to <b>100K+</b> concurrent connections by unmounting from a small carrier pool whenever they block — so you write blocking code that performs like async, <i>without</i> WebFlux/reactive callbacks. <span class="run">→ VirtualThreadsDemo.java · VirtualThreadArchitectureImpact.java</span></div>
+  </section>
+
+  <!-- ===================== B · VIRTUAL VS PLATFORM ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Q · Virtual vs platform threads — the deep comparison</h2><span class="tag">VirtualVsPlatformComparison.java</span></div>
+    <div class="grid g2">
+      <div>
+        <table>
+          <thead><tr><th>Aspect</th><th class="mono">Platform thread</th><th class="mono">Virtual thread</th></tr></thead>
+          <tbody>
+            <tr><td>Backed by</td><td>1 OS thread (thin wrapper)</td><td>JVM-managed, rides a carrier</td></tr>
+            <tr><td>Stack</td><td>Fixed <b>~1 MB</b> OS stack</td><td><b>~few KB</b> heap, grows on demand</td></tr>
+            <tr><td>Practical count</td><td>~2K–10K per JVM</td><td><b>Millions</b></td></tr>
+            <tr><td>Scheduler</td><td>OS kernel</td><td>JVM <code>ForkJoinPool</code> (carriers)</td></tr>
+            <tr><td>Create / destroy</td><td>Expensive → <b>pool</b> them</td><td>Cheap → <b>never pool</b></td></tr>
+            <tr><td>Best for</td><td>CPU-bound work</td><td>I/O-bound work</td></tr>
+            <tr><td>Build via</td><td><code>Thread.ofPlatform()</code></td><td><code>Thread.ofVirtual()</code></td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>Not a speed-up per task:</b> a single computation is <b>not</b> faster on a virtual thread. The win is <b>throughput &amp; concurrency</b> for blocking I/O — you can have 100K waiting at once on a handful of carriers.</div>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// VirtualThreadsDemo.java — three ways to make a VT</span>
+<span class="cm">// Way 1: builder</span>
+<span class="ty">Thread</span> vt = <span class="ty">Thread</span>.ofVirtual().name(<span class="st">"vt"</span>).start(task);
+
+<span class="cm">// Way 2: shorthand</span>
+<span class="ty">Thread</span>.startVirtualThread(task);
+
+<span class="cm">// Way 3: executor — preferred for structured workloads</span>
+<span class="kw">try</span> (<span class="ty">var</span> ex = <span class="ty">Executors</span>.newVirtualThreadPerTaskExecutor()) {
+    ex.submit(task);          <span class="cm">// one NEW vthread per task</span>
+}                             <span class="cm">// close() waits for ALL tasks</span>
+
+vt.isVirtual();               <span class="cm">// true</span>
+<span class="cm">// carrier count defaults to availableProcessors()</span></pre>
+        <div class="callout tip"><b>Mount / unmount:</b> a VT is <b>mounted</b> = currently pinned to a carrier and running; it <b>unmounts</b> at blocking points (I/O, <code>Thread.sleep</code>, <code>ReentrantLock</code> wait), saving its continuation on the heap so the carrier can run someone else.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== C · MOUNT/UNMOUNT MEMORY MODEL ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>How virtual threads map onto carriers</h2><span class="tag">The scheduler model</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#2f6f66;background:rgba(45,212,191,.05)">
+        <span class="rlabel">JVM heap — millions of virtual threads <span class="sharetag">continuations parked here</span></span>
+        <div class="row">
+          <div class="zone eden"><b>VT-1</b><small>running (mounted)</small></div>
+          <div class="zone eden"><b>VT-2</b><small>running (mounted)</small></div>
+          <div class="zone old"><b>VT-3 … VT-100000</b><small>unmounted — parked, waiting on I/O; consume no carrier</small></div>
+        </div>
+      </div>
+      <div class="region" style="border-color:#7a6a2a;background:rgba(251,191,36,.05)">
+        <span class="rlabel">Carrier pool — ForkJoinPool of platform threads (≈ CPU cores) <span class="sharetag">the scarce resource</span></span>
+        <div class="row">
+          <div class="zone surv"><b>carrier-0 (OS thread)</b><small>currently runs VT-1</small></div>
+          <div class="zone surv"><b>carrier-1 (OS thread)</b><small>currently runs VT-2</small></div>
+        </div>
+      </div>
+      <div class="callout tip"><b>Read it top-down:</b> only a few VTs are <b>mounted</b> on carriers at any instant; the other 99,998 are <b>unmounted continuations</b> on the heap costing ~KB each. When VT-1 hits <code>sleep()</code>/socket-read it unmounts and carrier-0 immediately grabs a parked VT. That is why <b>100K blocking tasks</b> finish in ~the time of one 10 ms sleep, not 100K × 10 ms. <span class="run">→ VirtualThreadsDemo.throughputDemo()</span></div>
+    </div>
+  </section>
+
+  <!-- ===================== D · THE 100K DEMO ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>The 100K-thread throughput demo</h2><span class="tag">VirtualThreadsDemo.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// 100,000 virtual threads, each does a 10ms "I/O" wait</span>
+<span class="ty">AtomicInteger</span> counter = <span class="kw">new</span> <span class="ty">AtomicInteger</span>();
+<span class="kw">try</span> (<span class="ty">var</span> ex = <span class="ty">Executors</span>.newVirtualThreadPerTaskExecutor()) {
+    <span class="kw">for</span> (<span class="kw">int</span> i = 0; i &lt; 100_000; i++) {
+        ex.submit(() -&gt; {
+            <span class="ty">Thread</span>.sleep(<span class="ty">Duration</span>.ofMillis(10)); <span class="cm">// unmounts VT!</span>
+            counter.incrementAndGet();
+        });
+    }
+}   <span class="cm">// try-with-resources close() blocks until all 100K done</span>
+<span class="cm">// completes in a fraction of a second on a laptop</span></pre>
+        <div class="callout"><b>Why platform threads can't:</b> 100K × ~1 MB stacks ≈ <b>100 GB</b> of thread stacks → instant OOM. The comparison method caps platform threads at <b>2,000</b> for safety; virtual threads run <b>100,000</b> with ease (~50× the tasks in comparable wall time).</div>
+      </div>
+      <div class="card">
+        <div class="kicker">Q · Do virtual threads replace thread pools?</div>
+        <h3>For I/O-bound work — yes</h3>
+        <p>Don't size a pool; spawn a <b>new virtual thread per task</b> via <code>newVirtualThreadPerTaskExecutor()</code>. There is no <code>corePoolSize</code>/queue to tune — concurrency is unbounded and cheap.</p>
+        <p class="muted">For <b>CPU-bound</b> work you still want a <b>bounded platform pool</b> (≈ cores). A million VTs all doing pure math just contend for the same handful of carriers with extra overhead.</p>
+        <div class="callout tip"><b>Executor comparison:</b> for 5,000 tasks that each sleep 10 ms, <code>FixedThreadPool(200)</code> serializes into batches of 200, while <code>VirtualPerTask</code> runs all 5,000 at once — far higher I/O throughput. <span class="run">→ VirtualVsPlatformComparison.executorComparison()</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · PINNING ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Q10 · Pinning — when a virtual thread gets stuck on its carrier</h2><span class="tag">SynchronizedPinning.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// BAD — synchronized PINS the VT to its carrier</span>
+executor.submit(() -&gt; {
+    <span class="kw">synchronized</span> (monitor) {   <span class="cm">// monitor ties VT to OS thread</span>
+        <span class="ty">Thread</span>.sleep(50);        <span class="cm">// blocks, but CANNOT unmount!</span>
+    }                            <span class="cm">// carrier is wasted → serial</span>
+});
+
+<span class="cm">// GOOD — ReentrantLock lets the VT unmount</span>
+executor.submit(() -&gt; {
+    lock.lock();
+    <span class="kw">try</span> {
+        <span class="ty">Thread</span>.sleep(50);        <span class="cm">// unmounts — carrier is FREE</span>
+    } <span class="kw">finally</span> { lock.unlock(); }
+});
+<span class="cm">// synchronized: serial-ish · ReentrantLock: concurrent</span></pre>
+        <div class="callout"><b>Why it happens:</b> <code>synchronized</code> uses JVM <b>monitor</b> intrinsics tied to the <i>OS</i> thread, not the virtual thread. The JVM can't unmount a VT while it holds a monitor, so a blocking call inside <code>synchronized</code> holds the carrier hostage — defeating the whole point. Native/JNI frames pin too.</div>
+      </div>
+      <div>
+        <div class="card">
+          <div class="kicker">Q · How do you avoid pinning?</div>
+          <h3>synchronized → ReentrantLock</h3>
+          <p><code>java.util.concurrent.locks.ReentrantLock</code> is virtual-thread-friendly: the JVM can unmount a VT while it waits for the lock <b>and</b> while it blocks inside the critical section.</p>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <div class="kicker">Q · How do you detect pinning?</div>
+          <h3>-Djdk.tracePinnedThreads=short</h3>
+          <p>Add the flag (<code>=full</code> for stack traces). It prints a trace whenever a VT is pinned, e.g. <code>Thread[#N,VirtualThread-X] &lt;== pinned</code>.</p>
+          <p class="muted">Run: <code>java -Djdk.tracePinnedThreads=short …</code></p>
+        </div>
+        <div class="callout tip"><b>When <code>synchronized</code> is still fine:</b> short, in-memory critical sections with <b>no blocking call inside</b> (increment a counter, update a map). Only replace it when the block contains <code>sleep</code>/I/O/blocking-queue ops or is long-held.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== F · ARCHITECTURAL IMPACT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Q9 · Architectural impact &amp; migration</h2><span class="tag">VirtualThreadArchitectureImpact.java</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Before · platform threads</div>
+        <h3>Thread-per-request hit a wall</h3>
+        <ul class="tight">
+          <li>Limited to ~200–2000 concurrent requests.</li>
+          <li>Forced the industry to <b>reactive/async</b> (WebFlux, Vert.x) purely for scale.</li>
+          <li>Complex code: callbacks, <code>Mono</code>/<code>Flux</code>, non-blocking I/O, hard stack traces.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">After · virtual threads</div>
+        <h3>Thread-per-request scales again</h3>
+        <ul class="tight">
+          <li>Scales to 100K+ concurrent requests on plain blocking code.</li>
+          <li>Simple blocking code performs like async — readable stack traces, debuggers work.</li>
+          <li>No reactive framework needed <i>if</i> it was only for scalability (keep it for streaming).</li>
+        </ul>
+      </div>
+    </div>
+    <table style="margin-top:14px">
+      <thead><tr><th>Migration step</th><th>Change</th><th>Keep / caveat</th></tr></thead>
+      <tbody>
+        <tr><td>1 · Executors</td><td><code>newFixedThreadPool()</code> → <code>newVirtualThreadPerTaskExecutor()</code> for I/O tasks</td><td>Keep fixed pools for <b>CPU-bound</b> work (= cores)</td></tr>
+        <tr><td>2 · Locks</td><td><code>synchronized</code> → <code>ReentrantLock</code> around blocking sections</td><td>Avoids pinning</td></tr>
+        <tr><td>3 · Context</td><td><code>ThreadLocal</code> → <code>ScopedValue</code></td><td>Millions of VTs make per-thread copies expensive</td></tr>
+        <tr><td>4 · DB access</td><td>Leave connection pools (HikariCP) in place</td><td>Connection pool becomes the <b>new bottleneck</b>, not threads</td></tr>
+        <tr><td>5 · Observability</td><td>Run with <code>-Djdk.tracePinnedThreads=short</code></td><td>Thread-safety rules (<code>volatile</code>, atomics) still apply</td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><b>Don't over-change:</b> CPU-bound work still needs bounded pools sized to cores; DB connections are still finite; and correctness (visibility, atomicity) is unchanged — virtual threads are still real threads.</div>
+  </section>
+
+  <!-- ===================== G · STRUCTURED CONCURRENCY ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Q · Structured concurrency — tasks as a unit of work</h2><span class="tag">StructuredConcurrencyDemo.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// ShutdownOnFailure: ALL must succeed (fan-out fetch)</span>
+<span class="kw">try</span> (<span class="ty">var</span> scope = <span class="kw">new</span> <span class="ty">StructuredTaskScope</span>.<span class="ty">ShutdownOnFailure</span>()) {
+    <span class="ty">var</span> user  = scope.fork(() -&gt; fetchUser(id));    <span class="cm">// each in</span>
+    <span class="ty">var</span> order = scope.fork(() -&gt; fetchOrder(id));   <span class="cm">// its own VT</span>
+    <span class="ty">var</span> rec   = scope.fork(() -&gt; fetchRec(id));
+
+    scope.join();            <span class="cm">// wait for all (or first failure)</span>
+    scope.throwIfFailed();   <span class="cm">// propagate first exception</span>
+
+    use(user.get(), order.get(), rec.get());     <span class="cm">// all succeeded</span>
+}   <span class="cm">// scope close guarantees NO task outlives the block</span>
+<span class="cm">// time ≈ slowest child (parallel), not the sum</span></pre>
+        <div class="callout tip"><b>Analogy:</b> structured concurrency is to threads what structured programming was to <code>goto</code> — child tasks are bound to a parent scope, so a failure or cancellation deterministically tears down <b>all</b> children. No orphaned work, no thread leaks.</div>
+      </div>
+      <div>
+        <div class="card">
+          <div class="kicker">Q · vs CompletableFuture</div>
+          <h3>Structured beats unstructured</h3>
+          <p><code>CompletableFuture</code> composed with <code>thenCombine</code>/<code>allOf</code> is <b>unstructured</b>: if <code>orderFuture</code> fails, <code>userFuture</code> and <code>recFuture</code> <b>keep running</b> — you must cancel each by hand or leak threads.</p>
+          <p class="muted"><code>ShutdownOnFailure</code> cancels every sibling automatically on the first failure and surfaces the cause cleanly.</p>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <div class="kicker">Preview API</div>
+          <h3>Why <code>--enable-preview</code>?</h3>
+          <p><code>StructuredTaskScope</code> (and <code>ScopedValue</code>) are <b>preview</b> in Java 21 — the API is still being refined and may change. Compile &amp; run with <code>--enable-preview</code>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== H · SHUTDOWN POLICIES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Q11 · ShutdownOnFailure vs ShutdownOnSuccess</h2><span class="tag">ShutdownPolicies.java</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">meta · all-or-nothing</div>
+        <h3>ShutdownOnFailure</h3>
+        <p>"I need <b>ALL</b> tasks to succeed." First failure cancels the rest immediately.</p>
+        <ul class="tight">
+          <li>After <code>join()</code> call <code>throwIfFailed()</code> to propagate the first exception.</li>
+          <li>Read results with <code>subtask.get()</code>.</li>
+          <li>Use: parallel fetch of <b>required</b> data (user + orders + prefs).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">meta · race / hedge</div>
+        <h3>ShutdownOnSuccess&lt;T&gt;</h3>
+        <p>"I need just <b>ONE</b> task to succeed." First success cancels the rest.</p>
+        <ul class="tight">
+          <li>After <code>join()</code> call <code>result()</code> to get the first successful value.</li>
+          <li>Use: query multiple <b>replicas/mirrors</b>, fastest wins (hedged requests).</li>
+        </ul>
+      </div>
+    </div>
+    <pre class="code" style="margin-top:14px"><span class="cm">// ShutdownOnSuccess — race 3 replicas, fastest wins</span>
+<span class="kw">try</span> (<span class="ty">var</span> scope = <span class="kw">new</span> <span class="ty">StructuredTaskScope</span>.<span class="ty">ShutdownOnSuccess</span>&lt;<span class="ty">String</span>&gt;()) {
+    scope.fork(() -&gt; { <span class="ty">Thread</span>.sleep(300); <span class="kw">return</span> <span class="st">"Replica-1"</span>; }); <span class="cm">// slow</span>
+    scope.fork(() -&gt; { <span class="ty">Thread</span>.sleep(100); <span class="kw">return</span> <span class="st">"Replica-2"</span>; }); <span class="cm">// fast → WINS</span>
+    scope.fork(() -&gt; { <span class="ty">Thread</span>.sleep(200); <span class="kw">return</span> <span class="st">"Replica-3"</span>; }); <span class="cm">// medium</span>
+    scope.join();
+    <span class="ty">String</span> fastest = scope.result();   <span class="cm">// "Replica-2" — others cancelled</span>
+}</pre>
+    <div class="callout tip"><b>Both policies guarantee:</b> every forked task completes or is cancelled <b>before</b> the try-with-resources block exits — the parent thread owns the whole lifecycle. No task can outlive its scope.</div>
+  </section>
+
+  <!-- ===================== I · SCOPED VALUES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Q · ScopedValue vs ThreadLocal</h2><span class="tag">ScopedValuesDemo.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// Bind once, readable anywhere in the call tree</span>
+<span class="kw">static final</span> <span class="ty">ScopedValue</span>&lt;<span class="ty">String</span>&gt; USER = <span class="ty">ScopedValue</span>.newInstance();
+
+<span class="ty">ScopedValue</span>.where(USER, <span class="st">"Karan"</span>)
+    .where(REQUEST_ID, <span class="st">"REQ-001"</span>)
+    .run(() -&gt; {
+        handleRequest();                 <span class="cm">// deep frames read USER.get()</span>
+
+        <span class="ty">ScopedValue</span>.where(USER, <span class="st">"Admin"</span>)     <span class="cm">// nested rebind = shadow</span>
+            .run(() -&gt; USER.get());       <span class="cm">// "Admin" (inner only)</span>
+    });                                  <span class="cm">// binding auto-removed on return</span>
+
+USER.isBound();   <span class="cm">// false outside the scope — no leak, no remove()</span></pre>
+        <div class="callout"><b>ThreadLocal's 4 sins with VTs:</b> (1) <b>memory</b> — <code>ThreadLocal&lt;byte[1024]&gt;</code> × 1M VTs ≈ 1 GB; (2) <b>lifecycle</b> — forget <code>remove()</code> → leak; (3) <b>mutability</b> — <code>set()</code> anytime, hard to reason about; (4) <b>inheritance</b> — <code>InheritableThreadLocal</code> copies per thread and misbehaves with pools.</div>
+      </div>
+      <div>
+        <table>
+          <thead><tr><th>Feature</th><th>ThreadLocal</th><th>ScopedValue</th></tr></thead>
+          <tbody>
+            <tr><td>Mutability</td><td>Mutable (<code>set()</code>)</td><td><b>Immutable</b> per scope</td></tr>
+            <tr><td>Lifetime</td><td>Manual <code>remove()</code></td><td><b>Auto</b> at scope end</td></tr>
+            <tr><td>Memory / thread</td><td>Full copy</td><td>Shared reference</td></tr>
+            <tr><td>Inheritance</td><td>Copy on create</td><td><b>Zero-cost</b></td></tr>
+            <tr><td>Rebinding</td><td><code>set()</code> anytime</td><td>Nested <code>where()</code></td></tr>
+            <tr><td>Virtual-thread fit</td><td>Poor (OOM risk)</td><td><b>Excellent</b></td></tr>
+          </tbody>
+        </table>
+        <div class="callout tip"><b>Pairs with StructuredTaskScope:</b> subtasks <code>fork</code>ed inside a <code>ScopedValue.where(...).run()</code> automatically <b>inherit</b> the parent's bindings with zero copying — the intended use case for request context (user, trace-id) across fan-out.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== J · RUN IT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>Run it — repo file map</h2><span class="tag">interview.level5_java17to21</span></div>
+    <div class="run" style="margin-bottom:10px">mvn compile&nbsp;&nbsp;·&nbsp;&nbsp;java --enable-preview -cp target/classes interview.level5_java17to21.&lt;pkg&gt;.&lt;Class&gt;&nbsp;&nbsp;·&nbsp;&nbsp;add <code>-Djdk.tracePinnedThreads=short</code> to see pinning</div>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>Creation APIs · 100K-thread throughput · factory</td><td><code>VirtualThreadsDemo</code></td><td><code>…virtual_threads</code></td></tr>
+        <tr><td>Virtual vs platform · memory/time · pinning · executor compare</td><td><code>VirtualVsPlatformComparison</code></td><td><code>…virtual_threads</code></td></tr>
+        <tr><td>Pinning deep-dive · synchronized vs ReentrantLock</td><td><code>SynchronizedPinning</code></td><td><code>…virtual_threads</code></td></tr>
+        <tr><td>Architectural impact · migration strategy</td><td><code>VirtualThreadArchitectureImpact</code></td><td><code>…virtual_threads</code></td></tr>
+        <tr><td>StructuredTaskScope · ShutdownOnFailure/Success · vs CompletableFuture</td><td><code>StructuredConcurrencyDemo</code></td><td><code>…structured_concurrency</code></td></tr>
+        <tr><td>Policy comparison · fork/join/throwIfFailed/result</td><td><code>ShutdownPolicies</code></td><td><code>…structured_concurrency</code></td></tr>
+        <tr><td>ScopedValue vs ThreadLocal · nested where() · VT inheritance</td><td><code>ScopedValuesDemo</code></td><td><code>…scoped_values</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== K · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">K</span><h2>Rapid-fire gotchas</h2><span class="tag">Last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Virtual threads &amp; pinning</div>
+        <h3>Thread mechanics</h3>
+        <ul class="tight">
+          <li><b>Never pool</b> virtual threads — they're cheap; use <code>newVirtualThreadPerTaskExecutor()</code>.</li>
+          <li>VTs help <b>I/O-bound</b> work only; CPU-bound still needs a bounded platform pool (≈ cores).</li>
+          <li><code>synchronized</code> + blocking call = <b>pinned</b> carrier → use <code>ReentrantLock</code>.</li>
+          <li>Short in-memory <code>synchronized</code> (no blocking) is fine — don't rewrite everything.</li>
+          <li>Detect pinning with <code>-Djdk.tracePinnedThreads=short</code>.</li>
+          <li>A single task isn't <i>faster</i> on a VT — you just get massive <b>concurrency</b>.</li>
+          <li>Carriers default to <code>availableProcessors()</code>; DB connection pool is the real bottleneck.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Structure &amp; context</div>
+        <h3>Scope &amp; scoped-value traps</h3>
+        <ul class="tight">
+          <li><code>StructuredTaskScope</code> &amp; <code>ScopedValue</code> are <b>preview</b> — need <code>--enable-preview</code>.</li>
+          <li>Must call <code>join()</code> <b>before</b> <code>get()</code>/<code>result()</code>/<code>throwIfFailed()</code>.</li>
+          <li><code>ShutdownOnFailure</code> → all succeed (throwIfFailed); <code>ShutdownOnSuccess</code> → first wins (result()).</li>
+          <li>Scope close guarantees no child outlives the block — the antidote to <code>CompletableFuture</code> leaks.</li>
+          <li><code>ScopedValue</code> is immutable &amp; auto-cleaned — no <code>remove()</code>, no leak.</li>
+          <li>Don't put big objects in <code>ThreadLocal</code> with millions of VTs → OOM; use <code>ScopedValue</code>.</li>
+          <li>Forked subtasks inherit <code>ScopedValue</code> bindings with zero copy.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #15 · Level 5 · Java 17→21 (Staff) · Topic: Virtual Threads &amp; Structured Concurrency (Project Loom)<br>
+    Source: <code>src/main/java/interview/level5_java17to21/{virtual_threads, structured_concurrency, scoped_values}/</code>
+  </footer>
+
+</div>
+</body>
+</html>
