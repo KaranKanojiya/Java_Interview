@@ -108,7 +108,7 @@ src/main/java/interview/
 |   |-- patterns/                         # Producer-Consumer, Deadlock detection/prevention
 |   |-- real_world_problems/              # Odd-even, GB file upload, large PDF, mmap file processing,
 |   |                                     # rate limiter, bulk DB insert, crawler, LRU cache, singleton,
-|   |                                     # deadlock-free transfer, external sort (K-way merge)
+|   |                                     # deadlock-free transfer, external sort (K-way merge) + prep guide README
 |
 |-- level4_java9to17/                     # Modern Java -- Senior/Staff
 |   |-- var_type/                         # Local variable type inference
@@ -1284,6 +1284,14 @@ Callable<String> task = () -> "result";
 Future<String> future = executor.submit(task);
 String result = future.get(); // blocks until done
 ```
+
+---
+
+### Real-World Multithreading Problems
+
+> 14 scenario problems in four groups: **coordination** (odd/even, ABC, round-robin), **partition → merge** (multi-GB file, external sort, chunked upload, parallel downloads), **pipelines** (large PDF, bulk DB insert, web crawler) and **shared state** (deadlock-free transfer, rate limiter, LRU cache, singleton).
+
+📘 **Prep guide:** [`level3_multithreading/real_world_problems/README.md`](src/main/java/interview/level3_multithreading/real_world_problems/README.md) has the problem table plus how to clarify the problem, recognize the pattern, pick the right primitive, size thread pools, choose between a lambda, a task class and a shared-state class, how to narrate, and common mistakes.
 
 ---
 

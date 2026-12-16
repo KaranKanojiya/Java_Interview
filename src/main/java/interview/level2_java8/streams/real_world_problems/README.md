@@ -7,6 +7,8 @@ All 14 problems follow one pattern:
 
 Each file has a Streams solution, a loop or single-pass version, edge cases, and **follow-up questions implemented in code** (F1, F2, …).
 
+Companion guide for concurrency scenarios: [Level 3 Real-World Multithreading Problems](../../../level3_multithreading/real_world_problems/README.md).
+
 ```bash
 mvn compile
 java --enable-preview -cp target/classes interview.level2_java8.streams.real_world_problems.ServiceFlappingDetector
