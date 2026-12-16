@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>#01 · OOP & Inheritance Model — Java Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <h1>OOP &amp; Inheritance Model</h1>
+    <div class="sub">Four pillars · inheritance · runtime polymorphism &amp; dynamic dispatch · overloading vs overriding · abstract vs interface · marker interfaces · static/private hiding · final/finally/finalize · equals &amp; hashCode</div>
+    <div class="badges">
+      <span class="badge">Canvas #01</span>
+      <span class="badge lvl">Level 1 · Core Java</span>
+      <span class="badge">pkg interview.level1_core.oop</span>
+      <span class="badge">+ hashcode_equals</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Encapsulation</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Inheritance</span>
+      <span><i class="dot" style="background:var(--old)"></i> Polymorphism</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Abstraction</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Binding / dispatch</span>
+      <span><i class="dot" style="background:var(--warn)"></i> Gotcha</span>
+    </div>
+  </header>
+
+  <!-- ============ A. BIG PICTURE ============ -->
+  <section id="a">
+    <div class="sec-h"><span class="n">A</span><h2>Big picture — the four pillars in 30 seconds</h2><span class="tag">mental model</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">Encapsulation</div><small>hide state behind methods<br><code>private id/name + getters</code></small></div>
+      <div class="step surv"><div class="box">Inheritance</div><small><code>Child extends Parent</code><br>reuse + is-a relationship</small></div>
+      <div class="step old"><div class="box">Polymorphism</div><small>one ref type, many forms<br><code>Parent p = new Child()</code></small></div>
+      <div class="step dead"><div class="box">Abstraction</div><small>expose <em>what</em>, hide <em>how</em><br>interfaces &amp; abstract types</small></div>
+    </div>
+    <div class="callout tip"><b>The through-line for this canvas:</b> <code>Parent p = new Child()</code>. The <em>reference type</em> (Parent) decides what the compiler lets you call and binds static/private/field access; the <em>object type</em> (Child) decides which <em>instance</em> method actually runs at runtime. Every gotcha below is a variation on that one sentence.</div>
+  </section>
+
+  <!-- ============ B. FOUR PILLARS ============ -->
+  <section id="b">
+    <div class="sec-h"><span class="n">B</span><h2>The four pillars, grounded</h2><span class="tag">definitions</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Pillar 1</div>
+        <h3 style="color:var(--eden)">Encapsulation</h3>
+        <p>Bundle data + behaviour; expose a controlled API. <code>Employee</code> keeps <code>id</code>/<code>name</code> <code>private</code> and exposes <code>getId()/getName()</code>.</p>
+        <p class="muted">Interview cue: encapsulation is <em>why</em> <code>equals()</code> compares via getters, not raw fields — invariants stay inside the class.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Pillar 2</div>
+        <h3 style="color:var(--survivor)">Inheritance</h3>
+        <p><code>class Child extends Parent</code> — Child inherits <code>m1()</code>/<code>m2()</code> and can add/override. <code>CustomArrayList extends ArrayList</code> to change <code>add()</code> behaviour.</p>
+        <p class="muted">Java is single-inheritance for classes; multiple inheritance of <em>type</em> comes only through interfaces.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Pillar 3</div>
+        <h3 style="color:var(--old)">Polymorphism</h3>
+        <p>Compile-time = <b>overloading</b> (same name, different params). Runtime = <b>overriding</b> via dynamic dispatch: <code>parent.m1()</code> runs <code>Child.m1()</code>.</p>
+        <p class="muted">Only <em>instance</em> methods are polymorphic. Static, private, final, and fields are not.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Pillar 4</div>
+        <h3 style="color:var(--meta)">Abstraction</h3>
+        <p>Program to a type, not an implementation. <code>DaoFramework.delete(Object)</code> reacts to the <code>Deletable</code> marker, not a concrete class.</p>
+        <p class="muted">Abstract class vs interface (Section E) is the practical face of this pillar.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ C. INHERITANCE & DYNAMIC DISPATCH ============ -->
+  <section id="c">
+    <div class="sec-h"><span class="n">C</span><h2>Inheritance, runtime polymorphism &amp; dynamic dispatch</h2><span class="tag">Parent / Child</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// Parent.java + Child.java</span>
+<span class="kw">class</span> <span class="ty">Parent</span> {
+  <span class="kw">public void</span> m1(){ ... }        <span class="cm">// instance  -> overridable</span>
+  <span class="kw">public static void</span> m2(){ ... } <span class="cm">// static    -> HIDDEN, not overridden</span>
+}
+<span class="kw">class</span> <span class="ty">Child</span> <span class="kw">extends</span> <span class="ty">Parent</span> {
+  <span class="kw">@Override public void</span> m1(){ ... } <span class="cm">// true override</span>
+  <span class="kw">public static void</span> m2(){ ... }    <span class="cm">// hides Parent.m2()</span>
+}
+
+<span class="ty">Parent</span> parent = <span class="kw">new</span> <span class="ty">Child</span>();
+parent.m1(); <span class="cm">// -> Child.m1()   (OBJECT type wins: runtime dispatch)</span>
+parent.m2(); <span class="cm">// -> Parent.m2()  (REFERENCE type wins: static binding)</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q · why two different answers?</div>
+        <h3>Dynamic method dispatch</h3>
+        <p>The JVM looks up <code>m1()</code> in a per-class <b>vtable</b> using the object actually on the heap (a <code>Child</code>), so overriding is resolved at <b>runtime</b>.</p>
+        <p><code>m2()</code> is <code>static</code> — bound to a <em>class</em>, chosen by the <b>reference type</b> at <b>compile time</b>. Calling a static via an instance ref is legal but misleading.</p>
+        <p class="muted">Rule of thumb: instance methods dispatch on the object; static methods, fields, and <code>private</code> methods bind on the reference/declaring type.</p>
+      </div>
+    </div>
+    <div class="callout"><b>Gotcha (Parent.main in the repo):</b> the comment says <code>parent.m2()</code> "will call static method" — it calls <b>Parent</b>'s, never Child's, no matter that the object is a Child. Prefer <code>ClassName.staticMethod()</code> to make binding obvious.</div>
+  </section>
+
+  <!-- ============ D. OVERLOADING vs OVERRIDING + HIDING ============ -->
+  <section id="d">
+    <div class="sec-h"><span class="n">D</span><h2>Overloading vs overriding · static &amp; private hiding</h2><span class="tag">Q13</span></div>
+    <table>
+      <thead><tr><th>Aspect</th><th>Overloading</th><th>Overriding</th></tr></thead>
+      <tbody>
+        <tr><td>Signature</td><td>Same name, <b>different</b> params</td><td><b>Same</b> name + params</td></tr>
+        <tr><td>Where</td><td>Same class (or subclass)</td><td>Subclass only</td></tr>
+        <tr><td>Binding</td><td>Compile time (static)</td><td>Runtime (dynamic)</td></tr>
+        <tr><td>Return type</td><td>Can differ freely</td><td>Same or covariant</td></tr>
+        <tr><td>Polymorphism</td><td>Compile-time</td><td>Runtime</td></tr>
+        <tr><td>Also called</td><td>Static / early binding</td><td>Dynamic / late binding</td></tr>
+      </tbody>
+    </table>
+
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// OverridePrivateStatic.java — Q13</span>
+<span class="kw">class</span> <span class="ty">Animal</span> {
+  <span class="kw">private void</span> secret(){...}        <span class="cm">// invisible to subclass</span>
+  <span class="kw">static void</span> staticMethod(){...}     <span class="cm">// hideable, not overridable</span>
+  <span class="kw">void</span> instanceMethod(){...}           <span class="cm">// overridable</span>
+  <span class="kw">void</span> callSecret(){ secret(); }        <span class="cm">// binds to Animal.secret()</span>
+}
+<span class="kw">class</span> <span class="ty">Dog</span> <span class="kw">extends</span> <span class="ty">Animal</span> {
+  <span class="kw">private void</span> secret(){...}          <span class="cm">// NEW method, not an override</span>
+  <span class="kw">static void</span> staticMethod(){...}      <span class="cm">// HIDING</span>
+  <span class="kw">@Override void</span> instanceMethod(){...} <span class="cm">// OVERRIDE</span>
+}
+<span class="ty">Animal</span> a = <span class="kw">new</span> <span class="ty">Dog</span>();
+a.callSecret();     <span class="cm">// Animal.secret()   (private = declaring class)</span>
+a.staticMethod();   <span class="cm">// Animal.staticMethod() (reference type)</span>
+a.instanceMethod(); <span class="cm">// Dog.instanceMethod()  (object type)</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Q · can you override private / static?</div>
+        <h3>No to both — here's why</h3>
+        <ul class="tight">
+          <li><b>private</b> — not inherited/visible, so a same-name method in the child is a brand-new, independent method. No <code>@Override</code> allowed.</li>
+          <li><b>static</b> — belongs to the class; a same-signature static in the child <b>hides</b> the parent's. Resolved by <em>reference type</em> at compile time.</li>
+          <li><b>final</b> — cannot be overridden at all (compile error).</li>
+          <li><b>constructors</b> — never overridden (not inherited).</li>
+        </ul>
+        <p class="muted">Overridable = <code>public</code>/<code>protected</code>/package-private <em>instance</em> methods only.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ E. ABSTRACT vs INTERFACE ============ -->
+  <section id="e">
+    <div class="sec-h"><span class="n">E</span><h2>Abstract class vs interface</h2><span class="tag">Java 21</span></div>
+    <table>
+      <thead><tr><th>Feature</th><th>Abstract class</th><th>Interface</th></tr></thead>
+      <tbody>
+        <tr><td>Instantiate?</td><td>No</td><td>No</td></tr>
+        <tr><td>State (instance fields)</td><td>Yes — mutable fields</td><td>Only <code>public static final</code> constants</td></tr>
+        <tr><td>Constructors</td><td>Yes (called via <code>super</code>)</td><td>No</td></tr>
+        <tr><td>Method bodies</td><td>Concrete + abstract</td><td><code>default</code>, <code>static</code>, <code>private</code> + abstract</td></tr>
+        <tr><td>Multiple inheritance</td><td>Single <code>extends</code></td><td>Many via <code>implements</code></td></tr>
+        <tr><td>Members default to</td><td>Any access modifier</td><td><code>public abstract</code> (methods)</td></tr>
+        <tr><td>Use when</td><td>Shared state + partial impl, tight is-a</td><td>Capability/contract across unrelated types</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><b>Decision rule:</b> need shared mutable state or a constructor → <b>abstract class</b>. Need a type that unrelated classes can all satisfy (and you may add <code>default</code> methods later without breaking them) → <b>interface</b>. <code>Deletable</code> in this repo is an interface precisely because <code>Entity</code>, temp files, etc. are otherwise unrelated.</div>
+  </section>
+
+  <!-- ============ F. MARKER INTERFACES ============ -->
+  <section id="f">
+    <div class="sec-h"><span class="n">F</span><h2>Marker interfaces</h2><span class="tag">Q15 · Deletable</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// Deletable.java / DaoFramework.java / Entity.java</span>
+<span class="kw">public interface</span> <span class="ty">Deletable</span> { }   <span class="cm">// no methods — just a marker</span>
+
+<span class="kw">public class</span> <span class="ty">DaoFramework</span> {
+  <span class="kw">public void</span> delete(<span class="ty">Object</span> o){
+    <span class="kw">if</span> (o <span class="kw">instanceof</span> <span class="ty">Deletable</span>)   <span class="cm">// runtime check of the mark</span>
+      print(<span class="st">"Allow Delete"</span>);
+    <span class="kw">else</span>
+      print(<span class="st">"Do not allow to delete"</span>);
+  }
+}
+<span class="kw">class</span> <span class="ty">Entity</span> <span class="kw">implements</span> <span class="ty">Deletable</span> { }
+<span class="cm">// new DaoFramework().delete(new Entity()) -> "Allow Delete"</span></pre>
+        <div class="callout"><b>Gotcha:</b> a marker carries <em>no data</em>. If you need parameters (a TTL, a category), reach for an <b>annotation</b> instead.</div>
+      </div>
+      <div class="card">
+        <div class="kicker">Q15 · what &amp; why</div>
+        <h3>Empty interface, real meaning</h3>
+        <p>A marker has no members; the JVM/framework tests it with <code>instanceof</code>. Built-ins: <code>Serializable</code>, <code>Cloneable</code>, <code>Remote</code>.</p>
+        <table style="margin-top:8px">
+          <thead><tr><th></th><th>Marker</th><th>Annotation</th></tr></thead>
+          <tbody>
+            <tr><td>Check</td><td><code>instanceof</code></td><td>Reflection</td></tr>
+            <tr><td>Compile-time</td><td>Type-enforced</td><td>Not type-checked</td></tr>
+            <tr><td>Inheritance</td><td>Subclasses inherit</td><td>Needs <code>@Inherited</code></td></tr>
+            <tr><td>Carry data</td><td>No</td><td>Yes</td></tr>
+          </tbody>
+        </table>
+        <p class="muted">Pick a marker when you want compile-time type safety (<code>void save(Serializable s)</code>) and automatic inheritance by subclasses.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ G. FINAL / FINALLY / FINALIZE ============ -->
+  <section id="g">
+    <div class="sec-h"><span class="n">G</span><h2>final · finally · finalize</h2><span class="tag">Q11</span></div>
+    <div class="grid g3">
+      <div class="card">
+        <div class="kicker">keyword</div>
+        <h3 style="color:var(--eden)">final</h3>
+        <ul class="tight">
+          <li><b>var</b> — no reassignment (<em>reference</em>, not contents)</li>
+          <li><b>method</b> — cannot be overridden</li>
+          <li><b>class</b> — cannot be extended (<code>String</code>, <code>Integer</code>)</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">block</div>
+        <h3 style="color:var(--survivor)">finally</h3>
+        <ul class="tight">
+          <li>Runs after try/catch — cleanup, unlock, close</li>
+          <li>Skipped only on <code>System.exit()</code>, JVM crash, thread kill</li>
+          <li>A <code>return</code> in finally <b>overrides</b> try's return</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">method (avoid)</div>
+        <h3 style="color:var(--meta)">finalize</h3>
+        <ul class="tight">
+          <li>GC hook — <b>deprecated since Java 9</b></li>
+          <li>May never run; delays reclamation; no ordering</li>
+          <li>Use <code>try-with-resources</code> or <code>Cleaner</code></li>
+        </ul>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// FinalFinallyFinalize.java</span>
+<span class="kw">final</span> <span class="ty">StringBuilder</span> sb = <span class="kw">new</span> <span class="ty">StringBuilder</span>(<span class="st">"Hello"</span>);
+sb.append(<span class="st">" World"</span>);      <span class="cm">// OK — object is mutable</span>
+<span class="cm">// sb = new StringBuilder(); // ERROR — reference is final</span>
+
+<span class="kw">static</span> <span class="ty">String</span> methodWithFinally() {
+  <span class="kw">try</span>    { <span class="kw">return</span> <span class="st">"from try"</span>; }
+  <span class="kw">finally</span> { <span class="kw">return</span> <span class="st">"from finally"</span>; } <span class="cm">// this WINS</span>
+}</pre>
+      </div>
+      <div class="callout tip"><b>The #1 trap:</b> <code>final</code> freezes the <em>binding</em>, not the <em>object</em>. A <code>final List</code> can still <code>add()</code>; you just can't point it at a new list. Immutability of contents is a separate concern (<code>List.copyOf</code>, records, etc.).</div>
+    </div>
+  </section>
+
+  <!-- ============ H. EQUALS / HASHCODE ============ -->
+  <section id="h">
+    <div class="sec-h"><span class="n">H</span><h2>The equals / hashCode contract</h2><span class="tag">hashcode_equals · Employee</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// Employee.java</span>
+<span class="kw">@Override public boolean</span> equals(<span class="ty">Object</span> o){
+  <span class="kw">if</span> (<span class="kw">this</span> == o) <span class="kw">return true</span>;
+  <span class="kw">if</span> (!(o <span class="kw">instanceof</span> <span class="ty">Employee</span>)) <span class="kw">return false</span>;
+  <span class="ty">Employee</span> e = (<span class="ty">Employee</span>) o;
+  <span class="kw">return</span> id == e.getId()
+      &amp;&amp; <span class="ty">Objects</span>.equals(name, e.getName());
+}
+<span class="kw">@Override public int</span> hashCode(){
+  <span class="kw">return</span> <span class="ty">Objects</span>.hash(id, name);  <span class="cm">// same fields as equals</span>
+}</pre>
+        <div class="callout"><b>The bug this file demonstrates:</b> two <code>new Employee(1,"karan")</code> in a <code>HashSet</code> both survive <em>without</em> these overrides — identity <code>equals</code> treats them as distinct. Override both and the set holds one.</div>
+      </div>
+      <div class="memmap">
+        <div class="region" style="border-color:var(--old)">
+          <span class="rlabel">Contract</span>
+          <div class="row">
+            <div class="zone eden"><b>Consistent</b>equals stays stable across calls if fields unchanged</div>
+            <div class="zone surv"><b>Reflexive</b><code>x.equals(x)</code> is true</div>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <div class="zone old"><b>Symmetric</b><code>a.equals(b) == b.equals(a)</code></div>
+            <div class="zone meta"><b>Transitive</b>a=b, b=c ⇒ a=c</div>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <div class="zone stack"><b>The golden rule</b>equal objects MUST return equal hashCodes</div>
+          </div>
+        </div>
+        <div class="callout tip" style="margin-top:12px"><b>One-way street:</b> equal ⇒ same hash (mandatory). Same hash ⇏ equal (collisions are legal). Use the <em>same fields</em> in both methods, and prefer immutable fields as keys.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ I. RUN IT — FILE MAP ============ -->
+  <section id="i">
+    <div class="sec-h"><span class="n">I</span><h2>Run it — repo file map</h2><span class="tag">interview.level1_core</span></div>
+    <p class="run">→ mvn compile &nbsp;·&nbsp; java --enable-preview -cp target/classes interview.level1_core.&lt;pkg&gt;.&lt;Class&gt;</p>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>Inheritance + static hiding demo</td><td><code>Parent</code> / <code>Child</code></td><td><code>oop</code></td></tr>
+        <tr><td>Override vs private vs static (Q13)</td><td><code>OverridePrivateStatic</code></td><td><code>oop</code></td></tr>
+        <tr><td>Marker interface (Q15)</td><td><code>MarkerInterface</code></td><td><code>oop</code></td></tr>
+        <tr><td>Marker used by a framework</td><td><code>Deletable</code> · <code>DaoFramework</code> · <code>Entity</code></td><td><code>oop</code></td></tr>
+        <tr><td>final / finally / finalize (Q11)</td><td><code>FinalFinallyFinalize</code></td><td><code>oop</code></td></tr>
+        <tr><td>Inheriting a JDK class + final ref</td><td><code>CustomArrayList</code> · <code>Example</code></td><td><code>oop</code></td></tr>
+        <tr><td>equals / hashCode contract</td><td><code>Employee</code></td><td><code>hashcode_equals</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted" style="margin-top:8px">e.g. <code>java --enable-preview -cp target/classes interview.level1_core.oop.OverridePrivateStatic</code> · <code>...hashcode_equals.Employee</code></p>
+  </section>
+
+  <!-- ============ J. RAPID-FIRE GOTCHAS ============ -->
+  <section id="j">
+    <div class="sec-h"><span class="n">J</span><h2>Rapid-fire gotchas</h2><span class="tag">last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Dispatch &amp; binding</div>
+        <ul class="tight">
+          <li>Only <b>instance</b> methods are polymorphic — statics, fields, <code>private</code> use the reference type.</li>
+          <li>Static "override" is <b>method hiding</b>, resolved at compile time.</li>
+          <li>Overloading picks the method by <b>declared</b> arg types at compile time (beware <code>null</code> + autoboxing ambiguity).</li>
+          <li><code>@Override</code> is optional but catches typo'd signatures — always use it.</li>
+          <li>You can't override <code>private</code>, <code>static</code>, <code>final</code>, or constructors.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">final &amp; equality</div>
+        <ul class="tight">
+          <li><code>final</code> on a reference ≠ immutable object (a <code>final List</code> still mutates).</li>
+          <li>A <code>return</code> in <code>finally</code> silently swallows try/catch returns and exceptions.</li>
+          <li>Never rely on <code>finalize()</code> — deprecated; use <code>Cleaner</code> / try-with-resources.</li>
+          <li>Override <code>hashCode</code> whenever you override <code>equals</code>, using the same fields.</li>
+          <li>Equal objects must share a hashCode; unequal ones <em>may</em> collide.</li>
+          <li>A marker interface carries no data — use an annotation when you need metadata.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #01 · Level 1 · Core Java · Topic: OOP &amp; Inheritance Model<br>
+    Source: <code>src/main/java/interview/level1_core/oop</code> &nbsp;+&nbsp; <code>src/main/java/interview/level1_core/hashcode_equals</code>
+  </footer>
+
+</div>
+</body>
+</html>

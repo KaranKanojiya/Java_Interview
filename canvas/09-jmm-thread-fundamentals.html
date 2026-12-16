@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canvas #09 — Java Memory Model &amp; Thread Fundamentals</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <h1>Java Memory Model &amp; Thread Fundamentals</h1>
+    <div class="sub">Thread creation &middot; lifecycle states &middot; volatile &amp; visibility &middot; happens-before &middot; atomics/CAS &middot; sleep vs wait &middot; ThreadLocal &middot; concurrency vs parallelism</div>
+    <div class="badges">
+      <span class="badge">Canvas #09</span>
+      <span class="badge lvl">Level 3 &middot; Concurrency</span>
+      <span class="badge">Java 21 &middot; --enable-preview</span>
+      <span class="badge">pkg: interview.level3_multithreading.basics</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i>Threads &amp; tasks</span>
+      <span><i class="dot" style="background:var(--survivor)"></i>Lifecycle states</span>
+      <span><i class="dot" style="background:var(--old)"></i>Visibility &amp; JMM</span>
+      <span><i class="dot" style="background:var(--meta)"></i>Atomics &amp; CAS</span>
+      <span><i class="dot" style="background:var(--stack)"></i>Coordination</span>
+      <span><i class="dot" style="background:var(--gc)"></i>Process / flow</span>
+    </div>
+  </header>
+
+  <!-- ============ A. BIG PICTURE ============ -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>Big picture — the mental model in 30 seconds</h2><span class="tag">lifecycle</span></div>
+    <p class="muted">A <b>task</b> (Runnable / Callable) is handed to a <b>thread</b>. Every thread walks the same 6-state lifecycle. The <b>Java Memory Model (JMM)</b> decides whether one thread's writes ever become visible to another — and it only guarantees visibility across a <b>happens-before</b> edge (volatile, synchronized, Atomic, start/join, Locks, latches).</p>
+    <div class="flow">
+      <div class="step eden"><div class="box">NEW</div><small>created, <code>start()</code> not called</small></div>
+      <div class="step surv"><div class="box">RUNNABLE</div><small>running or ready (OS decides)</small></div>
+      <div class="step old"><div class="box">BLOCKED / WAITING / TIMED_WAITING</div><small>lock contention · wait/join/park · sleep(ms)</small></div>
+      <div class="step dead"><div class="box">TERMINATED</div><small><code>run()</code> done — cannot restart</small></div>
+    </div>
+    <div class="callout tip"><b>One-line takeaway:</b> "Threads run tasks; the JMM makes writes visible <i>only</i> across happens-before edges." Everything else on this page is a variation of those two sentences.</div>
+  </section>
+
+  <!-- ============ B. CREATING THREADS & TASKS ============ -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Creating threads &amp; defining tasks</h2><span class="tag">Runnable · Callable · Executor</span></div>
+    <div class="grid g3">
+      <div class="card"><div class="kicker">task, no result</div><h3>Runnable</h3><p><code>void run()</code> — fire-and-forget. Cannot return a value or throw a checked exception.</p><p class="muted">Since Java 1.0. Works with <code>Thread</code> AND <code>ExecutorService</code>.</p></div>
+      <div class="card"><div class="kicker">task, with result</div><h3>Callable&lt;V&gt;</h3><p><code>V call() throws Exception</code> — returns a value, may throw checked exceptions.</p><p class="muted">Since Java 5. <b>ExecutorService only</b> — a raw <code>Thread</code> can't take a Callable.</p></div>
+      <div class="card"><div class="kicker">result handle</div><h3>Future&lt;V&gt;</h3><p><code>get()</code> blocks until ready; <code>get(t,unit)</code>, <code>isDone()</code>, <code>cancel(true)</code>.</p><p class="muted">Callable = <i>what to do</i>; Future = <i>how to get the result</i>.</p></div>
+    </div>
+
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// 5 ways to launch — from Thread_Creation.java</span>
+<span class="ty">Thread</span> t = <span class="kw">new</span> <span class="ty">Thread</span>(() -> {<span class="cm">/* run() */</span>});
+t.start();                        <span class="cm">// NEW -> RUNNABLE</span>
+
+<span class="cm">// anonymous Runnable, or lambda, both fine</span>
+<span class="kw">new</span> <span class="ty">Thread</span>(() -> {<span class="cm">/* ... */</span>}).start();
+
+<span class="cm">// pooled — reuse threads, don't new-per-task</span>
+<span class="ty">Executors</span>.newSingleThreadExecutor().execute(r);
+<span class="ty">Executors</span>.newCachedThreadPool().execute(r);
+<span class="ty">ExecutorService</span> ex = <span class="ty">Executors</span>.newFixedThreadPool(<span class="kw">3</span>);</pre>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// Callable + Future — from RunnableVsCallable.java</span>
+<span class="ty">Callable</span>&lt;<span class="ty">Integer</span>&gt; task = () -> {
+    <span class="ty">Thread</span>.sleep(<span class="kw">500</span>);   <span class="cm">// checked exc OK</span>
+    <span class="kw">return</span> <span class="kw">42</span>;          <span class="cm">// returns a value</span>
+};
+<span class="ty">Future</span>&lt;<span class="ty">Integer</span>&gt; f = ex.submit(task);
+f.isDone();                 <span class="cm">// false (not yet)</span>
+<span class="ty">Integer</span> r = f.get();        <span class="cm">// BLOCKS until ready</span>
+
+<span class="cm">// wrap a Runnable as a Callable</span>
+<span class="ty">Callable</span>&lt;<span class="ty">Object</span>&gt; w =
+    <span class="ty">Executors</span>.callable(runnable, <span class="st">"default"</span>);</pre>
+      </div>
+    </div>
+
+    <table>
+      <thead><tr><th>Feature</th><th>Runnable</th><th>Callable&lt;V&gt;</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td><code>void run()</code></td><td><code>V call() throws Exception</code></td></tr>
+        <tr><td>Return value</td><td>No</td><td>Yes (returns <code>V</code>)</td></tr>
+        <tr><td>Checked exception</td><td>Cannot throw</td><td>Can throw</td></tr>
+        <tr><td>Introduced</td><td>Java 1.0</td><td>Java 5</td></tr>
+        <tr><td>Used with</td><td><code>Thread</code> + <code>ExecutorService</code></td><td><code>ExecutorService</code> only</td></tr>
+        <tr><td>Submit returns</td><td><code>Future&lt;?&gt;</code> (<code>get()</code>→null)</td><td><code>Future&lt;V&gt;</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><b>Q (Q25 gotcha):</b> A Callable throwing wraps into an <code>ExecutionException</code> at <code>future.get()</code> — unwrap with <code>e.getCause()</code>. <code>invokeAll</code> blocks until ALL done; <code>invokeAny</code> returns the first successful result.</div>
+    <div class="run">&rarr; RunnableVsCallable.java &middot; CallableAndFuture.java &middot; Task.java &middot; Thread_Creation.java</div>
+  </section>
+
+  <!-- ============ C. THREAD LIFECYCLE ============ -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Thread lifecycle — the 6 states</h2><span class="tag">Thread.State</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#7a5f24;background:rgba(251,191,36,.04)">
+        <span class="rlabel">Thread.State enum</span>
+        <div class="row">
+          <div class="zone eden"><b>NEW</b>created, <code>start()</code> not yet called</div>
+          <div class="zone surv"><b>RUNNABLE</b>executing OR ready in run-queue (OS picks)</div>
+          <div class="zone stack"><b>BLOCKED</b>waiting to acquire a <b>monitor lock</b> (<code>synchronized</code>)</div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <div class="zone old"><b>WAITING</b>indefinite — <code>wait()</code>, <code>join()</code>, <code>park()</code></div>
+          <div class="zone meta"><b>TIMED_WAITING</b>with timeout — <code>sleep(ms)</code>, <code>wait(ms)</code>, <code>join(ms)</code></div>
+          <div class="zone"><b style="color:var(--gc)">TERMINATED</b>run() done / threw — cannot restart</div>
+        </div>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card"><div class="kicker">BLOCKED vs WAITING</div><h3>Not the same thing</h3><p><b>BLOCKED</b> = fighting for a lock another thread holds. <b>WAITING</b> = parked for a <i>signal</i> (notify/unpark/join-return).</p><p class="muted">RUNNABLE lumps "running" and "ready to run" together — the OS scheduler decides which.</p></div>
+      <div class="card"><div class="kicker">terminal state</div><h3>Cannot restart</h3><p>Calling <code>start()</code> on a TERMINATED (or already-started) thread throws <code>IllegalThreadStateException</code>.</p><p class="muted">Need to run again? Create a new Thread, or use a pooled ExecutorService.</p></div>
+    </div>
+    <div class="run">&rarr; ThreadLifecycle.java (Q19)</div>
+  </section>
+
+  <!-- ============ D. VISIBILITY & HAPPENS-BEFORE ============ -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Volatile, visibility &amp; the happens-before relationship</h2><span class="tag">JMM core</span></div>
+    <div class="grid g2">
+      <div class="card"><div class="kicker">the problem</div><h3>Why writes go missing</h3><p>Without a memory barrier, the compiler/CPU may <b>reorder</b> instructions and each core reads its <b>own cache</b>. A plain <code>boolean flag</code> write may be seen <i>stale</i> — or <b>never</b> — by another thread, spinning forever.</p><p class="muted">This is exactly the <code>VolatileVisibility.java</code> loop that hangs when the field is not volatile.</p></div>
+      <div class="card"><div class="kicker">the fix</div><h3>volatile</h3><p><code>volatile</code> forces reads/writes straight to main memory and forbids reordering across the access. A write to a volatile <b>happens-before</b> every subsequent read of it — so non-volatile writes made <i>before</i> the volatile write are visible too (<b>piggybacking</b>).</p><p class="muted">volatile gives <b>visibility + ordering</b>, NOT atomicity — <code>count++</code> is still a race.</p></div>
+    </div>
+
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// HappensBeforeDemo.java — Rule 3: volatile edge</span>
+<span class="kw">static volatile boolean</span> flag = <span class="kw">false</span>;
+<span class="kw">static int</span> data = <span class="kw">0</span>;              <span class="cm">// NOT volatile</span>
+
+<span class="cm">// writer thread</span>
+data = <span class="kw">42</span>;                        <span class="cm">// (1) plain write</span>
+flag = <span class="kw">true</span>;                       <span class="cm">// (2) volatile write</span>
+
+<span class="cm">// reader thread</span>
+<span class="kw">while</span> (!flag) { }                  <span class="cm">// read volatile</span>
+<span class="cm">// flag write (2) HB this read =></span>
+<span class="cm">// data==42 is GUARANTEED visible here</span>
+<span class="ty">System</span>.out.println(data);          <span class="cm">// always 42</span></pre>
+      </div>
+      <div>
+        <div class="memmap" style="padding:14px">
+          <div class="region heap"><span class="rlabel">without happens-before</span>
+            <div class="row"><div class="zone stack"><b>Core 1 cache</b>flag=true, data=42</div><div class="zone meta"><b>Core 2 cache</b>flag=false (stale!) &rarr; loops forever</div></div>
+          </div>
+          <div class="region heap" style="border-color:#4c3f7a;background:rgba(167,139,250,.05)"><span class="rlabel">volatile / sync barrier</span>
+            <div class="row"><div class="zone old"><b>Main memory</b>flag &amp; data flushed &amp; re-read across the HB edge — both cores agree</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <table>
+      <thead><tr><th>#</th><th>Happens-before rule</th><th>Edge it creates</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Program order</td><td>Each statement HB the next <i>within one thread</i></td></tr>
+        <tr><td>2</td><td>Monitor lock</td><td><code>unlock()</code> HB a later <code>lock()</code> on the same monitor</td></tr>
+        <tr><td>3</td><td>Volatile</td><td>write HB a later read of the <i>same</i> volatile</td></tr>
+        <tr><td>4</td><td>Thread.start()</td><td><code>start()</code> HB any action in the started thread</td></tr>
+        <tr><td>5</td><td>Thread.join()</td><td>all actions in a thread HB <code>join()</code> returning</td></tr>
+        <tr><td>6</td><td>Interrupt</td><td><code>interrupt()</code> HB the target detecting it</td></tr>
+        <tr><td>7</td><td>Transitivity</td><td>A HB B &amp; B HB C &rArr; A HB C</td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><b>Q24:</b> "How does one thread's write become visible to another?" &rarr; Only across a happens-before edge: <code>synchronized</code>, <code>volatile</code>, <code>Atomic*</code>, <code>Lock</code>, <code>CountDownLatch</code>, start/join. No edge = <b>no visibility guarantee</b>.</div>
+    <div class="run">&rarr; HappensBeforeDemo.java (Q24) &middot; VolatileVisibility.java &middot; Thread_Example.java</div>
+  </section>
+
+  <!-- ============ E. ATOMICS & CAS ============ -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Atomics &amp; Compare-And-Swap (CAS)</h2><span class="tag">lock-free</span></div>
+    <p class="muted">A plain <code>count++</code> is read-modify-write — three steps, not atomic. <code>AtomicInteger</code> makes it a single lock-free CPU instruction via CAS: no locking, no blocking, no context switch.</p>
+    <div class="flow">
+      <div class="step eden"><div class="box">Read</div><small>current value V</small></div>
+      <div class="step surv"><div class="box">Compute</div><small>new value V'</small></div>
+      <div class="step old"><div class="box">Compare&amp;Swap</div><small>if mem==V set V'</small></div>
+      <div class="step dead"><div class="box">Retry / done</div><small>else loop with fresh V</small></div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// AtomicOperations.java (Q21)</span>
+<span class="kw">static int</span> unsafe = <span class="kw">0</span>;
+<span class="kw">static</span> <span class="ty">AtomicInteger</span> safe = <span class="kw">new</span> <span class="ty">AtomicInteger</span>();
+
+pool.submit(() -> unsafe++);        <span class="cm">// RACE: < 10000</span>
+pool.submit(() -> safe.incrementAndGet()); <span class="cm">// == 10000</span>
+
+<span class="cm">// explicit CAS</span>
+<span class="ty">AtomicInteger</span> c = <span class="kw">new</span> <span class="ty">AtomicInteger</span>(<span class="kw">100</span>);
+c.compareAndSet(<span class="kw">100</span>, <span class="kw">200</span>);  <span class="cm">// true  -> 200</span>
+c.compareAndSet(<span class="kw">100</span>, <span class="kw">300</span>);  <span class="cm">// false -> stays 200</span>
+c.updateAndGet(x -> x * x);   <span class="cm">// custom atomic</span></pre>
+      </div>
+      <div>
+        <table>
+          <thead><tr><th>Use</th><th>Pick</th></tr></thead>
+          <tbody>
+            <tr><td>Single counter / flag, low–med contention</td><td><code>AtomicInteger</code></td></tr>
+            <tr><td>High-throughput counter (striped cells)</td><td><code>LongAdder</code></td></tr>
+            <tr><td>Atomic swap of an object ref</td><td><code>AtomicReference&lt;V&gt;</code></td></tr>
+            <tr><td>Guard against ABA</td><td><code>AtomicStampedReference</code></td></tr>
+            <tr><td>Several fields must change together</td><td><code>synchronized</code> / Lock</td></tr>
+          </tbody>
+        </table>
+        <div class="callout tip"><b>Why LongAdder &gt; AtomicLong under contention:</b> it spreads writes across internal striped cells and only sums on <code>sum()</code>, cutting CAS retry storms on one hot address.</div>
+      </div>
+    </div>
+    <div class="run">&rarr; AtomicOperations.java (Q21) &middot; ConcurrencyExample.java (AtomicInteger ticket counter)</div>
+  </section>
+
+  <!-- ============ F. SLEEP VS WAIT + COORDINATION ============ -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>sleep() vs wait() — the #1 distinction</h2><span class="tag">coordination</span></div>
+    <table>
+      <thead><tr><th>Feature</th><th><code>Thread.sleep(ms)</code></th><th><code>Object.wait()</code></th></tr></thead>
+      <tbody>
+        <tr><td>Declared on</td><td>Thread (static)</td><td>Object (instance)</td></tr>
+        <tr><td>Lock release</td><td><b>NO</b> — keeps the monitor</td><td><b>YES</b> — releases the monitor</td></tr>
+        <tr><td>Wakes up on</td><td>timeout expiry</td><td><code>notify()</code>/<code>notifyAll()</code> or timeout</td></tr>
+        <tr><td>Must hold lock?</td><td>No</td><td>Yes — inside <code>synchronized</code></td></tr>
+        <tr><td>Purpose</td><td>pause execution</td><td>inter-thread communication</td></tr>
+        <tr><td>Spurious wakeup</td><td>No</td><td>Yes → guard with a <code>while</code> loop</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:12px">
+      <div class="callout"><b>Q20 headline:</b> <code>sleep()</code> HOLDS the lock, <code>wait()</code> RELEASES it. Calling <code>wait()</code> outside <code>synchronized</code> throws <code>IllegalMonitorStateException</code>.</div>
+      <div class="callout tip"><b>Spurious wakeup:</b> <span style="color:var(--warn)">WRONG</span> <code>if (cond) obj.wait();</code> &nbsp; <span style="color:var(--gc)">RIGHT</span> <code>while (cond) obj.wait();</code> — a thread can wake without a notify.</div>
+    </div>
+    <div class="run">&rarr; SleepVsWait.java (Q20)</div>
+  </section>
+
+  <!-- ============ G. THREADLOCAL + CONCURRENCY VS PARALLELISM ============ -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>ThreadLocal &amp; concurrency vs parallelism</h2><span class="tag">per-thread · dealing vs doing</span></div>
+    <div class="grid g2">
+      <div class="card"><div class="kicker">per-thread storage</div><h3>ThreadLocal&lt;T&gt;</h3>
+        <pre class="code"><span class="kw">static</span> <span class="ty">ThreadLocal</span>&lt;<span class="ty">User</span>&gt; holder =
+    <span class="kw">new</span> <span class="ty">ThreadLocal</span>&lt;&gt;();
+holder.set(user);   <span class="cm">// visible only to</span>
+holder.get();       <span class="cm">// THIS thread</span></pre>
+        <p class="muted">Each thread has its own copy — no sharing, no locking. Used for request/user context (see <code>UserContextHolder</code>: Service1 &amp; Service2 each see their own user in Service3).</p>
+        <p class="muted" style="color:var(--warn)">Leak risk on pooled threads: value survives task reuse → call <code>remove()</code> in a finally.</p>
+      </div>
+      <div class="card"><div class="kicker">dealing with vs doing at once</div><h3>Concurrency ≠ Parallelism</h3>
+        <ul class="tight">
+          <li><b>Concurrency</b> = structuring work so tasks make progress by interleaving — can happen on <b>one core</b> (time-slicing). <span class="pill">ConcurrencyExample</span> ticket-booking on a fixed pool.</li>
+          <li><b>Parallelism</b> = tasks literally executing at the same instant on <b>multiple cores</b>. <span class="pill">ParallelismExample</span> spawns 5 threads that run simultaneously.</li>
+        </ul>
+        <p class="muted">Concurrency is about <i>structure &amp; coordination</i>; parallelism is about <i>simultaneous execution</i>. You can have concurrency without parallelism (1 CPU), and vice-versa.</p>
+      </div>
+    </div>
+    <div class="run">&rarr; UserContextHolder.java &middot; ConcurrencyExample.java &middot; ParallelismExample.java</div>
+  </section>
+
+  <!-- ============ H. RUN IT — FILE MAP ============ -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Run it — repo file map</h2><span class="tag">interview.level3_multithreading.basics</span></div>
+    <p class="run">mvn compile&nbsp;&nbsp;&middot;&nbsp;&nbsp;java --enable-preview -cp target/classes interview.level3_multithreading.basics.&lt;Class&gt;</p>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Q#</th></tr></thead>
+      <tbody>
+        <tr><td>Thread creation — 5 ways</td><td><code>Thread_Creation</code></td><td>—</td></tr>
+        <tr><td>volatile flag + AtomicInteger basics</td><td><code>Thread_Example</code></td><td>—</td></tr>
+        <tr><td>Runnable vs Callable</td><td><code>RunnableVsCallable</code></td><td>Q2</td></tr>
+        <tr><td>Callable + Future (timeout, invokeAll/Any)</td><td><code>CallableAndFuture</code></td><td>Q25</td></tr>
+        <tr><td>Future — cancel / timeout demo</td><td><code>Task</code></td><td>—</td></tr>
+        <tr><td>Thread lifecycle — 6 states</td><td><code>ThreadLifecycle</code></td><td>Q19</td></tr>
+        <tr><td>sleep() vs wait()</td><td><code>SleepVsWait</code></td><td>Q20</td></tr>
+        <tr><td>volatile visibility (spinning reader)</td><td><code>VolatileVisibility</code></td><td>—</td></tr>
+        <tr><td>Happens-before / JMM</td><td><code>HappensBeforeDemo</code></td><td>Q24</td></tr>
+        <tr><td>Atomics &amp; CAS (LongAdder, AtomicReference)</td><td><code>AtomicOperations</code></td><td>Q21</td></tr>
+        <tr><td>ThreadLocal per-thread context</td><td><code>UserContextHolder</code></td><td>—</td></tr>
+        <tr><td>Concurrency (shared ticket pool)</td><td><code>ConcurrencyExample</code></td><td>—</td></tr>
+        <tr><td>Parallelism (simultaneous threads)</td><td><code>ParallelismExample</code></td><td>—</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ I. RAPID-FIRE GOTCHAS ============ -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Rapid-fire gotchas</h2><span class="tag">last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card"><div class="kicker">visibility &amp; state</div><h3>Memory model traps</h3>
+        <ul class="tight">
+          <li><code>volatile</code> gives visibility + ordering, <b>not</b> atomicity — <code>volatile int x; x++</code> is still a race.</li>
+          <li>No happens-before edge ⇒ a reader may loop forever on a stale flag.</li>
+          <li>Piggybacking: writes <i>before</i> a volatile write are visible after the volatile read.</li>
+          <li>Restarting a TERMINATED thread ⇒ <code>IllegalThreadStateException</code>.</li>
+          <li>BLOCKED = waiting for a lock; WAITING = waiting for a signal — different states.</li>
+        </ul>
+      </div>
+      <div class="card"><div class="kicker">tasks &amp; coordination</div><h3>API traps</h3>
+        <ul class="tight">
+          <li><code>wait()</code>/<code>notify()</code> outside <code>synchronized</code> ⇒ <code>IllegalMonitorStateException</code>.</li>
+          <li>Always <code>wait()</code> in a <code>while</code> loop (spurious wakeups).</li>
+          <li>Callable exceptions surface as <code>ExecutionException</code> at <code>get()</code> — unwrap <code>getCause()</code>.</li>
+          <li>A raw <code>Thread</code> can't take a Callable — use an ExecutorService.</li>
+          <li>Prefer <code>LongAdder</code> over <code>AtomicLong</code> for hot counters; <code>synchronized</code> when several fields move together.</li>
+          <li>Clear <code>ThreadLocal</code> with <code>remove()</code> on pooled threads to avoid leaks.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #09 &middot; Level 3 &middot; Concurrency &nbsp;|&nbsp; Java Memory Model &amp; Thread Fundamentals<br>
+    Source: <code>src/main/java/interview/level3_multithreading/basics/</code> &nbsp;|&nbsp; run with <code>mvn compile</code> then <code>java --enable-preview -cp target/classes interview.level3_multithreading.basics.&lt;Class&gt;</code>
+  </footer>
+
+</div>
+</body>
+</html>

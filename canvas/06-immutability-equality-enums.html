@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>#06 · Immutability, Equality, Enums &amp; Serialization</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>#06 · Immutability, Equality, Enums &amp; Serialization</h1>
+  <div class="sub">Value semantics done right — the immutable-class recipe, the equals/hashCode contract, enums as full classes, and how objects go to bytes and back.</div>
+  <div class="badges">
+    <span class="badge lvl">Level 1 · Core Java</span>
+    <span class="badge">Java 21 · --enable-preview</span>
+    <span class="badge">interview.level1_core</span>
+    <span class="badge">5 source files</span>
+  </div>
+  <div class="legend">
+    <span><i class="dot" style="background:var(--eden)"></i> Immutability &amp; defensive copies</span>
+    <span><i class="dot" style="background:var(--survivor)"></i> equals / hashCode</span>
+    <span><i class="dot" style="background:var(--old)"></i> Advanced enums</span>
+    <span><i class="dot" style="background:var(--meta)"></i> Serialization</span>
+    <span><i class="dot" style="background:var(--stack)"></i> Comparable / Comparator</span>
+  </div>
+</header>
+
+<!-- ============ A. BIG PICTURE ============ -->
+<section>
+  <div class="sec-h"><span class="n">A</span><h2>Big picture — five habits of a well-behaved value object</h2><span class="tag">30-second mental model</span></div>
+  <div class="flow">
+    <div class="step eden"><div class="box">Immutable</div><small>final class, final fields, defensive copies — state frozen at construction</small></div>
+    <div class="step surv"><div class="box">Equal by value</div><small>override equals + hashCode together so two equal objects collide in one bucket</small></div>
+    <div class="step old"><div class="box">Enum, not int</div><small>type-safe constants that carry fields, methods &amp; behaviour</small></div>
+    <div class="step stack"><div class="box">Orderable</div><small>Comparable = natural order; Comparator = pluggable order</small></div>
+    <div class="step meta"><div class="box">Serializable</div><small>state ↔ bytes; transient hides fields, proxy protects invariants</small></div>
+  </div>
+  <p class="run">→ ImmutableClassRecipe.java · hashcode_equals/Employee.java · EnumAdvanced.java · sorting/Student.java · SerializationDemo.java</p>
+</section>
+
+<!-- ============ B. IMMUTABLE RECIPE ============ -->
+<section>
+  <div class="sec-h"><span class="n">B</span><h2>The immutable-class recipe</h2><span class="tag">ImmutableClassRecipe.java</span></div>
+  <div class="grid g3">
+    <div class="card"><div class="kicker">Rule 1 &amp; 2</div><h3>final class, final fields</h3><p>Mark the class <code>final</code> so no subclass can add mutable state; make every field <code>private final</code>.</p><p class="muted">A non-final class is only "effectively" immutable — a subclass can break it.</p></div>
+    <div class="card"><div class="kicker">Rule 3</div><h3>No setters</h3><p>Provide zero mutators. Final fields can never be reassigned after the constructor.</p><p class="muted">"With-ers" that return a new instance are fine.</p></div>
+    <div class="card"><div class="kicker">Rule 4</div><h3>Copy IN (constructor)</h3><p>For every mutable argument store a fresh copy, not the caller's reference.</p><p class="muted"><code>this.skills = new ArrayList&lt;&gt;(skills)</code></p></div>
+    <div class="card"><div class="kicker">Rule 5</div><h3>Copy OUT (getter)</h3><p>Return a fresh copy of any mutable field so callers can't mutate your internals.</p><p class="muted"><code>return new Date(joinDate.getTime())</code></p></div>
+    <div class="card"><div class="kicker">Why it matters</div><h3>Thread-safe for free</h3><p>State can't change, so any number of threads share it with no locks, no <code>volatile</code>, no <code>synchronized</code>.</p><p class="muted">Also: safe HashMap keys, cacheable, tamper-proof.</p></div>
+    <div class="card"><div class="kicker">JDK examples</div><h3>Already immutable</h3><p><span class="pill">String</span><span class="pill">Integer</span><span class="pill">BigDecimal</span><span class="pill">LocalDate</span><span class="pill">Optional</span><span class="pill">Path</span></p><p class="muted">No copy needed when a field is one of these.</p></div>
+  </div>
+
+  <pre class="code"><span class="kw">public final class</span> <span class="ty">ImmutableEmployee</span> {          <span class="cm">// 1. final class</span>
+    <span class="kw">private final</span> <span class="ty">String</span> name;                    <span class="cm">// 2. private final fields</span>
+    <span class="kw">private final</span> <span class="ty">List</span>&lt;<span class="ty">String</span>&gt; skills;             <span class="cm">//    mutable! needs copies</span>
+    <span class="kw">private final</span> <span class="ty">Date</span> joinDate;                   <span class="cm">//    mutable! needs copies</span>
+
+    <span class="kw">public</span> <span class="ty">ImmutableEmployee</span>(<span class="ty">String</span> name, <span class="ty">List</span>&lt;<span class="ty">String</span>&gt; skills, <span class="ty">Date</span> joinDate) {
+        <span class="kw">this</span>.name     = name;                       <span class="cm">// String immutable — store directly</span>
+        <span class="kw">this</span>.skills   = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;&gt;(skills);      <span class="cm">// 4. defensive copy IN</span>
+        <span class="kw">this</span>.joinDate = <span class="kw">new</span> <span class="ty">Date</span>(joinDate.getTime()); <span class="cm">//    else caller mutates us later</span>
+    }
+    <span class="cm">// 3. NO setters</span>
+    <span class="kw">public</span> <span class="ty">List</span>&lt;<span class="ty">String</span>&gt; getSkills() { <span class="kw">return new</span> <span class="ty">ArrayList</span>&lt;&gt;(skills); } <span class="cm">// 5. copy OUT</span>
+    <span class="kw">public</span> <span class="ty">Date</span> getJoinDate()      { <span class="kw">return new</span> <span class="ty">Date</span>(joinDate.getTime()); } <span class="cm">// 5. copy OUT</span>
+}</pre>
+
+  <div class="callout"><b>The bug the repo warns about (immutability/Employee.java):</b> it stores <code>doj</code> and <code>mobile</code> <em>directly</em> in the constructor. Even though getters copy out, the caller still holds the original references — <code>mobile.add("999")</code> after construction leaks in. Copy on BOTH sides.</div>
+  <div class="callout tip"><b>unmodifiable ≠ immutable.</b> <code>Collections.unmodifiableList(x)</code> is a live <em>view</em> — if <code>x</code> changes, the view changes. <code>List.copyOf(x)</code> (Java 10+) is a true frozen copy. Records are implicitly final with final fields but still do <em>not</em> copy mutable components for you.</div>
+</section>
+
+<!-- ============ C. EQUALS / HASHCODE ============ -->
+<section>
+  <div class="sec-h"><span class="n">C</span><h2>The equals / hashCode contract</h2><span class="tag">hashcode_equals/Employee.java</span></div>
+  <div class="grid g2">
+    <div class="card"><div class="kicker">The golden rule</div><h3>Override both, or neither</h3><p>If <code>a.equals(b)</code> is true, then <code>a.hashCode() == b.hashCode()</code> MUST hold. Override only <code>equals</code> and hash-based collections break silently.</p><p class="muted">The reverse is not required: equal hashCodes may be unequal objects (a collision).</p></div>
+    <div class="card"><div class="kicker">The repo's demo</div><h3>Two "equal" employees in a HashSet</h3><p>Without the overrides, <code>Employee(1,"karan")</code> and a second identical one are two distinct identity objects — <b>the set keeps both</b>. With the overrides it keeps one.</p><p class="muted">This is the classic "why does my Set have duplicates?" interview question.</p></div>
+  </div>
+
+  <pre class="code"><span class="kw">@Override</span> <span class="kw">public boolean</span> <span class="ty">equals</span>(<span class="ty">Object</span> o) {
+    <span class="kw">if</span> (<span class="kw">this</span> == o) <span class="kw">return true</span>;                 <span class="cm">// 1. identity shortcut</span>
+    <span class="kw">if</span> (!(o <span class="kw">instanceof</span> <span class="ty">Employee</span>)) <span class="kw">return false</span>;  <span class="cm">// 2. type + null check in one</span>
+    <span class="ty">Employee</span> e = (<span class="ty">Employee</span>) o;
+    <span class="kw">return</span> id == e.id &amp;&amp; <span class="ty">Objects</span>.equals(name, e.name); <span class="cm">// 3. compare significant fields</span>
+}
+<span class="kw">@Override</span> <span class="kw">public int</span> <span class="ty">hashCode</span>() {
+    <span class="kw">return</span> <span class="ty">Objects</span>.hash(id, name);            <span class="cm">// same fields, same order as equals</span>
+}</pre>
+
+  <div class="grid g2">
+    <div class="card"><div class="kicker">Five properties equals must obey</div><h3>The formal contract</h3>
+      <ul class="tight">
+        <li><b>Reflexive:</b> <code>x.equals(x)</code> is true</li>
+        <li><b>Symmetric:</b> <code>x.equals(y) == y.equals(x)</code></li>
+        <li><b>Transitive:</b> x=y, y=z ⇒ x=z</li>
+        <li><b>Consistent:</b> repeated calls give the same result</li>
+        <li><b>Non-null:</b> <code>x.equals(null)</code> is false</li>
+      </ul>
+    </div>
+    <div class="card"><div class="kicker">instanceof vs getClass()</div><h3>Symmetry trap</h3>
+      <p><code>instanceof</code> lets a subclass equal a parent — can break symmetry across an inheritance boundary. <code>getClass()</code> is strict but rejects proxies/subclasses.</p>
+      <p class="muted">A mutable field used in <code>hashCode</code> is a landmine: mutate it after inserting into a HashMap and the key is lost forever.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ D. ENUMS ============ -->
+<section>
+  <div class="sec-h"><span class="n">D</span><h2>Enums are full classes</h2><span class="tag">EnumAdvanced.java</span></div>
+  <div class="grid g3">
+    <div class="card"><div class="kicker">Fields + constructor</div><h3>Constants carry data</h3><p><code>Planet.EARTH(5.97e24, 6.37e6)</code> — each constant passes args to a <b>private</b> constructor and exposes methods like <code>surfaceGravity()</code>.</p></div>
+    <div class="card"><div class="kicker">implements interface</div><h3>Strategy pattern</h3><p><code>enum Operation implements MathOperation</code> — each constant overrides <code>apply()</code>. Enums can't <code>extend</code> (they already extend <code>java.lang.Enum</code>).</p></div>
+    <div class="card"><div class="kicker">Constant-specific body</div><h3>State machine</h3><p><code>TrafficLight.RED.next()</code> → GREEN. Each constant supplies its own <code>next()</code>/<code>action()</code> via an abstract method.</p></div>
+    <div class="card"><div class="kicker">Singleton</div><h3>Best singleton in Java</h3><p><code>enum X { INSTANCE; }</code> — thread-safe, serialization-safe, reflection-safe. Bloch's recommended form.</p></div>
+    <div class="card"><div class="kicker">Reverse lookup</div><h3>fromCode()</h3><p>Static method scans <code>values()</code> to map a code back to a constant, e.g. <code>HttpStatus.fromCode(404)</code>.</p></div>
+    <div class="card"><div class="kicker">Avoid</div><h3>ordinal() for logic</h3><p><code>ordinal()</code> is position-based — reorder constants and your logic silently breaks. Store an explicit field instead.</p></div>
+  </div>
+
+  <pre class="code"><span class="kw">enum</span> <span class="ty">Operation</span> <span class="kw">implements</span> <span class="ty">MathOperation</span> {   <span class="cm">// enum + interface = Strategy</span>
+    <span class="ty">ADD</span>(<span class="st">"+"</span>) { <span class="kw">public double</span> apply(<span class="kw">double</span> a, <span class="kw">double</span> b){ <span class="kw">return</span> a + b; } },
+    <span class="ty">DIVIDE</span>(<span class="st">"/"</span>) {
+        <span class="kw">public double</span> apply(<span class="kw">double</span> a, <span class="kw">double</span> b) {
+            <span class="kw">if</span> (b == 0) <span class="kw">throw new</span> <span class="ty">ArithmeticException</span>(<span class="st">"Division by zero"</span>);
+            <span class="kw">return</span> a / b;                     <span class="cm">// constant-specific behaviour</span>
+        }
+    };
+    <span class="kw">private final</span> <span class="ty">String</span> symbol;
+    <span class="ty">Operation</span>(<span class="ty">String</span> symbol) { <span class="kw">this</span>.symbol = symbol; } <span class="cm">// private ctor</span>
+}</pre>
+
+  <div class="grid g2">
+    <div class="card"><div class="kicker">EnumSet — bit vector</div><h3>Use instead of HashSet</h3>
+      <p>Backed by a <code>long</code> bitmask (≤64 constants). ~64× faster &amp; tiny. Factories: <code>of</code>, <code>allOf</code>, <code>noneOf</code>, <code>range</code>, <code>complementOf</code>.</p>
+      <pre class="code"><span class="ty">EnumSet</span>.range(<span class="ty">Operation</span>.ADD, <span class="ty">Operation</span>.MULTIPLY);
+<span class="ty">EnumSet</span>.complementOf(<span class="ty">EnumSet</span>.of(<span class="ty">Operation</span>.ADD));</pre>
+    </div>
+    <div class="card"><div class="kicker">EnumMap — array indexed by ordinal</div><h3>Use instead of HashMap</h3>
+      <p>Keys are enum constants; internally a plain array indexed by <code>ordinal()</code>. No hashing, iteration is in declaration order.</p>
+      <pre class="code"><span class="kw">new</span> <span class="ty">EnumMap</span>&lt;&gt;(<span class="ty">TrafficLight</span>.<span class="kw">class</span>);
+durations.put(<span class="ty">TrafficLight</span>.RED, <span class="st">30</span>);</pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============ E. SERIALIZATION ============ -->
+<section>
+  <div class="sec-h"><span class="n">E</span><h2>Serialization — object ↔ bytes</h2><span class="tag">SerializationDemo.java</span></div>
+  <div class="memmap">
+    <div class="region meta">
+      <span class="rlabel">Four levels of control (least → most)</span>
+      <div class="row">
+        <div class="zone meta"><b>Serializable</b>marker interface; JVM does everything automatically</div>
+        <div class="zone surv"><b>writeObject / readObject</b>hook into the default flow; encrypt/derive a transient field</div>
+        <div class="zone stack"><b>Externalizable</b>you write every byte in <code>writeExternal</code>/<code>readExternal</code>; needs a public no-arg ctor</div>
+        <div class="zone old"><b>Serialization Proxy</b><code>writeReplace</code>/<code>readResolve</code> — serialize a stand-in that re-runs the constructor</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid g3">
+    <div class="card"><div class="kicker">transient</div><h3>Excluded fields</h3><p>Skipped on write; restored to defaults (<code>null</code>, <code>0</code>, <code>0.0</code>) on read. Use for passwords, derived values, non-serializable refs.</p><p class="muted">Repo demo: <code>password</code> &amp; <code>bonus</code> come back <code>null</code>/<code>0.0</code>.</p></div>
+    <div class="card"><div class="kicker">serialVersionUID</div><h3>Version stamp</h3><p>Mismatch between the stream's UID and the loaded class ⇒ <code>InvalidClassException</code>. Always declare it explicitly so class evolution stays under your control.</p></div>
+    <div class="card"><div class="kicker">static fields</div><h3>Never serialized</h3><p>Statics belong to the class, not the instance. So do <code>transient</code> fields — both are gone from the byte stream.</p></div>
+  </div>
+
+  <pre class="code"><span class="kw">class</span> <span class="ty">ImmutablePeriod</span> <span class="kw">implements</span> <span class="ty">Serializable</span> {      <span class="cm">// Serialization Proxy Pattern</span>
+    <span class="kw">private final long</span> start, end;                     <span class="cm">// ctor enforces start &lt;= end</span>
+
+    <span class="kw">private</span> <span class="ty">Object</span> <span class="ty">writeReplace</span>() { <span class="kw">return new</span> <span class="ty">SerializationProxy</span>(<span class="kw">this</span>); }
+    <span class="kw">private void</span> <span class="ty">readObject</span>(<span class="ty">ObjectInputStream</span> in) <span class="kw">throws</span> <span class="ty">InvalidObjectException</span> {
+        <span class="kw">throw new</span> <span class="ty">InvalidObjectException</span>(<span class="st">"Proxy required!"</span>);  <span class="cm">// block direct attack</span>
+    }
+    <span class="kw">private static class</span> <span class="ty">SerializationProxy</span> <span class="kw">implements</span> <span class="ty">Serializable</span> {
+        <span class="kw">private final long</span> start, end;
+        <span class="kw">private</span> <span class="ty">Object</span> <span class="ty">readResolve</span>() { <span class="kw">return new</span> <span class="ty">ImmutablePeriod</span>(start, end); }
+    }                                                    <span class="cm">// ctor re-validates on read</span>
+}</pre>
+  <div class="callout"><b>Security:</b> deserialization can run arbitrary code via <code>readObject</code> "gadget chains" (the classic Apache Commons Collections exploit). Prefer JSON / Protobuf in production; the proxy pattern prevents invariant violations and many attacks.</div>
+</section>
+
+<!-- ============ F. COMPARABLE vs COMPARATOR ============ -->
+<section>
+  <div class="sec-h"><span class="n">F</span><h2>Comparable vs Comparator</h2><span class="tag">sorting/Student.java · AgeComparator.java</span></div>
+  <table>
+    <thead><tr><th>Aspect</th><th>Comparable&lt;T&gt;</th><th>Comparator&lt;T&gt;</th></tr></thead>
+    <tbody>
+      <tr><td>Method</td><td><code>int compareTo(T o)</code></td><td><code>int compare(T a, T b)</code></td></tr>
+      <tr><td>Lives</td><td>Inside the class — its <em>natural</em> order</td><td>A separate class / lambda — <em>external</em> order</td></tr>
+      <tr><td>How many</td><td>One per class</td><td>As many as you like</td></tr>
+      <tr><td>Repo example</td><td><code>Student</code> orders by <code>id</code></td><td><code>AgeComparator</code> orders by age, then name</td></tr>
+      <tr><td>Used by</td><td><code>Collections.sort(list)</code></td><td><code>Collections.sort(list, cmp)</code></td></tr>
+      <tr><td>Return</td><td colspan="2">negative if <code>a&lt;b</code>, <code>0</code> if equal, positive if <code>a&gt;b</code></td></tr>
+    </tbody>
+  </table>
+
+  <pre class="code"><span class="cm">// Natural order lives in the class</span>
+<span class="kw">class</span> <span class="ty">Student</span> <span class="kw">implements</span> <span class="ty">Comparable</span>&lt;<span class="ty">Student</span>&gt; {
+    <span class="kw">public int</span> <span class="ty">compareTo</span>(<span class="ty">Student</span> o) { <span class="kw">return</span> <span class="ty">Integer</span>.compare(id, o.id); }
+}
+<span class="cm">// A pluggable order, external to the class (repo's AgeComparator)</span>
+<span class="kw">class</span> <span class="ty">AgeComparator</span> <span class="kw">implements</span> <span class="ty">Comparator</span>&lt;<span class="ty">Student</span>&gt; {
+    <span class="kw">public int</span> <span class="ty">compare</span>(<span class="ty">Student</span> a, <span class="ty">Student</span> b) {
+        <span class="kw">return</span> a.getAge() == b.getAge()
+             ? a.getName().compareTo(b.getName())     <span class="cm">// tie-break by name</span>
+             : <span class="ty">Integer</span>.compare(a.getAge(), b.getAge());
+    }
+}</pre>
+  <div class="callout tip"><b>Modern form:</b> <code>Comparator.comparingInt(Student::getAge).thenComparing(Student::getName)</code> — and <code>.reversed()</code> to flip. Keep <code>compareTo</code> <em>consistent with equals</em>: if <code>compareTo</code> returns 0 for unequal objects, a <code>TreeSet</code> will drop one of them.</div>
+</section>
+
+<!-- ============ G. RUN IT — FILE MAP ============ -->
+<section>
+  <div class="sec-h"><span class="n">G</span><h2>Run it — repo file map</h2><span class="tag">interview.level1_core</span></div>
+  <p class="run">mvn compile&nbsp;&nbsp;·&nbsp;&nbsp;java --enable-preview -cp target/classes interview.level1_core.&lt;pkg&gt;.&lt;Class&gt;</p>
+  <table>
+    <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+    <tbody>
+      <tr><td>Immutable-class recipe + defensive copies</td><td><code>ImmutableClassRecipe</code></td><td><code>interview.level1_core.immutability</code></td></tr>
+      <tr><td>Direct-store bug (copy-out only)</td><td><code>Employee</code></td><td><code>interview.level1_core.immutability</code></td></tr>
+      <tr><td>Mutable helper class used as a field</td><td><code>Address</code></td><td><code>interview.level1_core.immutability</code></td></tr>
+      <tr><td>equals / hashCode + HashSet dedup</td><td><code>Employee</code></td><td><code>interview.level1_core.hashcode_equals</code></td></tr>
+      <tr><td>Advanced enums (EnumSet/EnumMap/state machine/singleton)</td><td><code>EnumAdvanced</code></td><td><code>interview.level1_core.enums</code></td></tr>
+      <tr><td>transient · serialVersionUID · Externalizable · proxy</td><td><code>SerializationDemo</code></td><td><code>interview.level1_core.serialization</code></td></tr>
+      <tr><td>Comparable natural order</td><td><code>Student</code></td><td><code>interview.level1_core.sorting</code></td></tr>
+      <tr><td>Comparator external order</td><td><code>AgeComparator</code></td><td><code>interview.level1_core.sorting</code></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============ H. RAPID-FIRE GOTCHAS ============ -->
+<section>
+  <div class="sec-h"><span class="n">H</span><h2>Rapid-fire gotchas</h2><span class="tag">last-minute scan</span></div>
+  <div class="grid g2">
+    <div class="card"><div class="kicker">Value semantics</div><h3>Immutability &amp; equality</h3>
+      <ul class="tight">
+        <li>Copy mutable fields <b>in AND out</b> — copy-out alone still leaks the constructor arg.</li>
+        <li><code>unmodifiableList</code> is a live view; <code>List.copyOf</code> is a true copy.</li>
+        <li>Records don't defensive-copy for you — do it in the compact constructor.</li>
+        <li>Override <code>equals</code> ⇒ override <code>hashCode</code>, using the <b>same fields</b>.</li>
+        <li>Never put a field that mutates into <code>hashCode</code> — you'll lose the map key.</li>
+        <li><code>Objects.equals</code>/<code>Objects.hash</code> are null-safe helpers.</li>
+      </ul>
+    </div>
+    <div class="card"><div class="kicker">Enums &amp; serialization</div><h3>Constants &amp; bytes</h3>
+      <ul class="tight">
+        <li>Enum singleton beats <code>getInstance()</code>: thread-, reflection-, serialization-safe.</li>
+        <li>Never branch on <code>ordinal()</code> — reordering constants silently breaks it.</li>
+        <li>Prefer <code>EnumSet</code>/<code>EnumMap</code> over Hash* for enum keys.</li>
+        <li><code>transient</code> and <code>static</code> fields are never serialized.</li>
+        <li>Always declare <code>serialVersionUID</code> or risk <code>InvalidClassException</code>.</li>
+        <li>Java serialization is a security hole — prefer JSON/Protobuf; use the proxy pattern to protect invariants.</li>
+        <li>Keep <code>compareTo</code> consistent with <code>equals</code> or <code>TreeSet</code> drops elements.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<footer>
+  Canvas #06 · Level 1 · Core Java · <code>interview.level1_core</code> · source: <code>src/main/java/interview/level1_core/{immutability,enums,serialization,sorting,hashcode_equals}</code>
+</footer>
+
+</div>
+</body>
+</html>

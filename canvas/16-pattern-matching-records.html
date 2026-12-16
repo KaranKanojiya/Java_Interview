@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pattern Matching, Records &amp; Sequenced Collections — Interview Canvas #16</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Pattern Matching, Records &amp; Sequenced Collections</h1>
+    <div class="sub">Java 21's data-oriented programming toolkit — switch that deconstructs, sealed types that force exhaustiveness, and a unified first/last/reversed API.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 5 · Staff</span>
+      <span class="badge">interview.level5_java17to21</span>
+      <span class="badge">Java 21 (--enable-preview)</span>
+      <span class="badge">8 source files</span>
+      <span class="badge">Canvas #16</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Pattern matching for switch</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Record patterns (deconstruction)</span>
+      <span><i class="dot" style="background:var(--old)"></i> Sealed + exhaustiveness</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Sequenced collections</span>
+      <span><i class="dot" style="background:var(--stack)"></i> String templates (withdrawn)</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Unnamed / null / guards</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — how a value flows through a Java 21 switch</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">value in</div><small>any <code>Object</code>, sealed type, or record</small></div>
+      <div class="step dead"><div class="box">case null</div><small>no more NPE — null is a real label</small></div>
+      <div class="step surv"><div class="box">type + deconstruct</div><small><code>case Point(var x, var y)</code> binds fields inline</small></div>
+      <div class="step old"><div class="box">guard (when)</div><small><code>when x&gt;0 &amp;&amp; y&gt;0</code> refines the match</small></div>
+      <div class="step eden"><div class="box">exhaustive result</div><small>compiler proves all cases covered — no <code>default</code></small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> Sealed interface + record implementations + pattern-matching switch is Java's answer to <b>algebraic data types</b> (Rust/Kotlin sealed) — you model a closed set of shapes, deconstruct them in one line, and the compiler forces every switch to stay complete as the model grows. Sequenced collections and string-template concepts round out the Java 21 "data-oriented" story.</div>
+  </section>
+
+  <!-- ===================== B · PATTERN MATCHING FOR SWITCH ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Pattern matching for switch — type test, bind, branch</h2><span class="tag">PatternMatchingSwitchDemo</span></div>
+    <div class="grid g3">
+      <div class="card">
+        <div class="kicker">Type patterns</div>
+        <h3>No cast, no instanceof chain</h3>
+        <p>A <code>case Integer i</code> tests the type <b>and</b> binds <code>i</code> in one step. Replaces the old <code>instanceof</code> + explicit cast ladder.</p>
+        <p class="muted">Works on any reference type, arrays (<code>int[] arr</code>), and boxed primitives.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Guarded patterns</div>
+        <h3><code>when</code> clause</h3>
+        <p>Adds a boolean condition after the pattern: matches only if type matches <b>AND</b> guard is true.</p>
+        <p class="muted">Order matters — put the most specific guarded case first, then the unguarded fallback.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Expr vs statement</div>
+        <h3>Prefer the expression</h3>
+        <p>Switch <b>expressions</b> return a value and require exhaustiveness. Statements don't require it (compiler only warns).</p>
+        <p class="muted">Arrow form <code>-&gt;</code> has no fall-through, so no <code>break</code> needed.</p>
+      </div>
+    </div>
+
+    <pre class="code" style="margin-top:14px">
+<span class="cm">// From PatternMatchingSwitchDemo.processPayment — guard + type pattern</span>
+<span class="kw">static</span> <span class="ty">String</span> processPayment(<span class="ty">Payment</span> payment) {
+    <span class="kw">return</span> <span class="kw">switch</span> (payment) {
+        <span class="kw">case</span> <span class="ty">CreditCard</span> cc <span class="kw">when</span> cc.amount() &gt; <span class="st">10_000</span> -&gt;   <span class="cm">// guarded: high value first</span>
+                <span class="st">"CC HIGH-VALUE → requires additional verification"</span>;
+        <span class="kw">case</span> <span class="ty">CreditCard</span> cc -&gt;                            <span class="cm">// unguarded fallback</span>
+                <span class="st">"CC: $"</span> + cc.amount();
+        <span class="kw">case</span> <span class="ty">BankTransfer</span> bt <span class="kw">when</span> bt.amount() &gt; <span class="st">50_000</span> -&gt;
+                <span class="st">"WIRE HIGH-VALUE → compliance review"</span>;
+        <span class="kw">case</span> <span class="ty">BankTransfer</span> bt -&gt; <span class="st">"WIRE: $"</span> + bt.amount();
+        <span class="kw">case</span> <span class="ty">Crypto</span> cr <span class="kw">when</span> cr.coin().equals(<span class="st">"BTC"</span>) &amp;&amp; cr.amount() &gt; <span class="st">1</span> -&gt;
+                <span class="st">"CRYPTO WHALE"</span>;
+        <span class="kw">case</span> <span class="ty">Crypto</span> cr -&gt; <span class="st">"CRYPTO: "</span> + cr.amount();
+        <span class="cm">// No default — Payment is sealed, all 3 subtypes covered</span>
+    };
+}</pre>
+    <div class="callout"><b>Gotcha — dominance ordering:</b> a broader pattern that appears <b>before</b> a more specific one is a compile error (<code>case Integer i</code> before <code>case Integer i when i&gt;0</code> makes the guarded case unreachable). The compiler rejects unreachable / dominated labels.</div>
+  </section>
+
+  <!-- ===================== C · NULL HANDLING ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Null handling in switch — <code>case null</code> ends the NPE tax</h2><span class="tag">NullHandlingSwitch</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Before Java 21</div>
+        <h3>switch(null) → NPE</h3>
+        <p>Passing <code>null</code> to any switch threw <code>NullPointerException</code> before you reached a case. You had to null-check <b>before</b> the switch.</p>
+        <p class="muted">This forced an awkward <code>if (x == null) … else switch(x) …</code> wrapper everywhere.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Java 21</div>
+        <h3><code>case null</code> is a real label</h3>
+        <p>Handle null explicitly, or fold it into the fallback with <code>case null, default -&gt; …</code>.</p>
+        <p class="muted">Without an explicit <code>case null</code>, an all-patterns switch still throws NPE on null — you must opt in.</p>
+      </div>
+    </div>
+    <pre class="code" style="margin-top:14px">
+<span class="cm">// From NullHandlingSwitch — null coexists with type patterns and guards</span>
+<span class="ty">String</span> desc = <span class="kw">switch</span> (obj) {
+    <span class="kw">case</span> <span class="kw">null</span>                       -&gt; <span class="st">"null object"</span>;      <span class="cm">// no NPE!</span>
+    <span class="kw">case</span> <span class="ty">Integer</span> i <span class="kw">when</span> i &gt; <span class="st">0</span>      -&gt; <span class="st">"positive: "</span> + i;
+    <span class="kw">case</span> <span class="ty">Integer</span> i                  -&gt; <span class="st">"non-positive: "</span> + i;
+    <span class="kw">case</span> <span class="ty">String</span> s <span class="kw">when</span> s.length() &gt; <span class="st">5</span> -&gt; <span class="st">"long string"</span>;
+    <span class="kw">case</span> <span class="ty">String</span> s                   -&gt; <span class="st">"short string"</span>;
+    <span class="kw">default</span>                        -&gt; <span class="st">"other"</span>;
+};
+
+<span class="cm">// Or combine null with the catch-all in one label:</span>
+<span class="kw">case</span> <span class="kw">null</span>, <span class="kw">default</span> -&gt; <span class="st">"unknown or null status"</span>;</pre>
+    <div class="callout tip"><b>Interview line:</b> "<code>case null</code> eliminates the pre-switch null check. And <code>case null, default</code> is the only way to legally combine <code>null</code> with another label — you can't write <code>case null, "active"</code>."</div>
+  </section>
+
+  <!-- ===================== D · SEALED + EXHAUSTIVENESS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Sealed types + exhaustiveness — algebraic data types in Java</h2><span class="tag">SealedPlusPatterns</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#4c3f7a;background:rgba(167,139,250,.05)">
+        <span class="rlabel">sealed interface Payment — a CLOSED set the compiler fully knows</span>
+        <div class="row">
+          <div class="zone old"><b>CreditCard</b><small>number, holder, cvv</small></div>
+          <div class="zone old"><b>DebitCard</b><small>number, holder, pin</small></div>
+          <div class="zone old"><b>UPI</b><small>upiId, provider</small></div>
+          <div class="zone old"><b>Cash</b><small>amount</small></div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:4px">
+        <div class="zone eden" style="flex:1"><b>Switch covers all 4 → no <code>default</code></b><small>compiler proves the switch is total</small></div>
+        <div class="zone meta" style="flex:1"><b>Add a 5th subtype → every switch that misses it fails to compile</b><small>refactoring safety net</small></div>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <div class="kicker">Why it matters</div>
+        <h3>5 benefits (from the source)</h3>
+        <ul class="tight">
+          <li><b>Exhaustive</b> — compiler ensures all subtypes handled</li>
+          <li><b>Type-safe</b> — no <code>ClassCastException</code> possible</li>
+          <li><b>Concise</b> — destructuring right in the case label</li>
+          <li><b>Maintainable</b> — new subtype = compile error everywhere it's unhandled</li>
+          <li><b>No visitor pattern</b> needed</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Recursive matching</div>
+        <h3>Expression evaluator</h3>
+        <p>A sealed <code>Expr</code> (Num/Add/Mul/Neg) evaluates by recursive deconstruction — a textbook interpreter with zero <code>instanceof</code>.</p>
+        <pre class="code" style="font-size:11.5px;margin-top:8px">
+<span class="kw">return</span> <span class="kw">switch</span> (expr) {
+  <span class="kw">case</span> <span class="ty">Num</span>(<span class="kw">var</span> v)      -&gt; v;
+  <span class="kw">case</span> <span class="ty">Add</span>(<span class="kw">var</span> l,<span class="kw">var</span> r) -&gt; eval(l)+eval(r);
+  <span class="kw">case</span> <span class="ty">Mul</span>(<span class="kw">var</span> l,<span class="kw">var</span> r) -&gt; eval(l)*eval(r);
+  <span class="kw">case</span> <span class="ty">Neg</span>(<span class="kw">var</span> e)      -&gt; -eval(e);
+};</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · RECORD PATTERNS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Record patterns — deconstruction, nested &amp; generic</h2><span class="tag">RecordPatternsDemo</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Before — Java 16</div>
+        <h3>Match, then hand-extract</h3>
+        <pre class="code" style="font-size:11.5px">
+<span class="kw">if</span> (obj <span class="kw">instanceof</span> <span class="ty">Line</span> line) {
+    <span class="ty">Point</span> s = line.start();
+    <span class="ty">Point</span> e = line.end();
+    <span class="kw">int</span> x1 = s.x(); <span class="kw">int</span> y1 = s.y();
+    <span class="kw">int</span> x2 = e.x(); <span class="kw">int</span> y2 = e.y();
+    <span class="cm">// 6 lines of boilerplate</span>
+}</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">After — Java 21</div>
+        <h3>Deconstruct inline, even nested</h3>
+        <pre class="code" style="font-size:11.5px">
+<span class="kw">if</span> (obj <span class="kw">instanceof</span>
+    <span class="ty">Line</span>(<span class="ty">Point</span>(<span class="kw">var</span> x1, <span class="kw">var</span> y1),
+         <span class="ty">Point</span>(<span class="kw">var</span> x2, <span class="kw">var</span> y2))) {
+    <span class="cm">// x1,y1,x2,y2 in scope — 1 line vs 6</span>
+}</pre>
+        <p class="muted">The compiler recursively matches nested records and binds each component.</p>
+      </div>
+    </div>
+    <pre class="code" style="margin-top:14px">
+<span class="cm">// Record patterns in switch — nested destructuring per case (RecordPatternsDemo)</span>
+<span class="ty">String</span> d = <span class="kw">switch</span> (shape) {
+    <span class="kw">case</span> <span class="ty">Point</span>(<span class="kw">var</span> x, <span class="kw">var</span> y)                             -&gt; <span class="st">"Point ("</span> + x + <span class="st">","</span> + y + <span class="st">")"</span>;
+    <span class="kw">case</span> <span class="ty">Circle</span>(<span class="ty">Point</span>(<span class="kw">var</span> cx, <span class="kw">var</span> cy), <span class="kw">var</span> r)          -&gt; <span class="st">"Circle @("</span> + cx + <span class="st">","</span> + cy + <span class="st">") r="</span> + r;
+    <span class="kw">case</span> <span class="ty">Rectangle</span>(<span class="ty">Point</span>(<span class="kw">var</span> x1,<span class="kw">var</span> y1), <span class="ty">Point</span>(<span class="kw">var</span> x2,<span class="kw">var</span> y2)) -&gt; <span class="st">"Rect area="</span> + Math.abs((x2-x1)*(y1-y2));
+    <span class="kw">default</span>                                                -&gt; <span class="st">"Unknown"</span>;
+};
+
+<span class="cm">// Guards + record patterns → classify a point's quadrant in 7 total cases</span>
+<span class="kw">case</span> <span class="ty">Point</span>(<span class="kw">var</span> x, <span class="kw">var</span> y) <span class="kw">when</span> x == <span class="st">0</span> &amp;&amp; y == <span class="st">0</span> -&gt; <span class="st">"Origin"</span>;
+<span class="kw">case</span> <span class="ty">Point</span>(<span class="kw">var</span> x, <span class="kw">var</span> y) <span class="kw">when</span> x &gt; <span class="st">0</span> &amp;&amp; y &gt; <span class="st">0</span>   -&gt; <span class="st">"Quadrant I"</span>;
+
+<span class="cm">// Generic records deconstruct too:</span>
+<span class="kw">if</span> (p <span class="kw">instanceof</span> <span class="ty">Pair</span>&lt;<span class="ty">Point</span>, <span class="ty">String</span>&gt;(<span class="ty">Point</span>(<span class="kw">var</span> x, <span class="kw">var</span> y), <span class="kw">var</span> label)) { ... }</pre>
+    <div class="callout"><b>Terminology gotcha:</b> "record pattern" (the official JEP term) and "deconstruction pattern" (the conceptual name) are <b>the same thing</b>. Also: a record pattern's component types must match the record's declared component types (or a subtype); it does <b>not</b> apply to regular classes — only records expose the deconstruction shape.</div>
+  </section>
+
+  <!-- ===================== F · UNNAMED PATTERNS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Unnamed patterns &amp; variables — the <code>_</code> underscore</h2><span class="tag">UnnamedPatternsDemo</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Meaning</div>
+        <h3>"Intentionally unused"</h3>
+        <p><code>_</code> marks a binding you deliberately ignore — cleaner destructuring, no IDE "unused variable" warnings, clearer intent to the reader.</p>
+        <pre class="code" style="font-size:11.5px;margin-top:8px">
+<span class="kw">case</span> <span class="ty">Circle</span>(<span class="kw">var</span> radius, _) -&gt; radius;  <span class="cm">// ignore color</span>
+<span class="kw">case</span> <span class="ty">Circle</span> _              -&gt; <span class="st">"a circle"</span>; <span class="cm">// ignore all</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Where <code>_</code> is legal</div>
+        <h3>Six spots</h3>
+        <ul class="tight">
+          <li>catch: <code>catch (Exception _)</code></li>
+          <li>for-each: <code>for (var _ : list) count++</code></li>
+          <li>lambda param: <code>(_, value) -&gt; value</code></li>
+          <li>record pattern: <code>Pair(var x, _)</code></li>
+          <li>try-with-resources: <code>try (var _ = conn())</code></li>
+          <li>assignment: <code>var _ = sideEffect()</code></li>
+        </ul>
+        <p class="muted">NOT for: locals you use, method params you reference, or fields.</p>
+      </div>
+    </div>
+    <div class="callout tip"><b>Tip:</b> Unlike normal names, <code>_</code> can repeat in the same scope — <code>map.forEach((_, _) -&gt; …)</code> is fine because none of them can be read.</div>
+  </section>
+
+  <!-- ===================== G · SEQUENCED COLLECTIONS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Sequenced collections — one API for first / last / reversed</h2><span class="tag">SequencedCollectionsDemo</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#8a3a4a;background:rgba(251,113,133,.05)">
+        <span class="rlabel">Three NEW interfaces (Java 21) retrofitted onto existing classes</span>
+        <div class="row">
+          <div class="zone meta"><b>SequencedCollection&lt;E&gt;</b><small>addFirst/Last, getFirst/Last, removeFirst/Last, reversed()<br>→ ArrayList, LinkedList</small></div>
+          <div class="zone meta"><b>SequencedSet&lt;E&gt;</b><small>same methods; on LinkedHashSet addFirst/Last move an existing element; TreeSet throws UnsupportedOperationException (order is comparator-driven)<br>→ LinkedHashSet, TreeSet</small></div>
+          <div class="zone meta"><b>SequencedMap&lt;K,V&gt;</b><small>firstEntry/lastEntry, putFirst/Last, pollFirst/LastEntry, sequenced{KeySet,Values,EntrySet}, reversed()<br>→ LinkedHashMap, TreeMap</small></div>
+        </div>
+      </div>
+    </div>
+    <table style="margin-top:14px">
+      <thead><tr><th>Task</th><th>Before Java 21 (per-type)</th><th>Java 21 (unified)</th></tr></thead>
+      <tbody>
+        <tr><td>First of a <code>List</code></td><td><code>list.get(0)</code></td><td><code>list.getFirst()</code></td></tr>
+        <tr><td>Last of a <code>List</code></td><td><code>list.get(list.size()-1)</code></td><td><code>list.getLast()</code></td></tr>
+        <tr><td>First of <code>SortedSet</code></td><td><code>set.first()</code></td><td><code>set.getFirst()</code></td></tr>
+        <tr><td>First of <code>LinkedHashSet</code></td><td><code>set.iterator().next()</code></td><td><code>set.getFirst()</code></td></tr>
+        <tr><td>Last of <code>LinkedHashSet</code></td><td>iterate all elements!</td><td><code>set.getLast()</code></td></tr>
+        <tr><td>First/last of <code>LinkedHashMap</code></td><td><b>no direct way</b></td><td><code>map.firstEntry()</code> / <code>lastEntry()</code></td></tr>
+        <tr><td>Reverse a <code>LinkedHashSet</code></td><td><b>no way</b></td><td><code>set.reversed()</code></td></tr>
+      </tbody>
+    </table>
+    <pre class="code" style="margin-top:14px">
+<span class="cm">// reversed() returns a VIEW, not a copy — changes propagate both ways</span>
+<span class="ty">List</span>&lt;<span class="ty">String</span>&gt; original = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;&gt;(<span class="ty">List</span>.of(<span class="st">"A"</span>, <span class="st">"B"</span>, <span class="st">"C"</span>));
+<span class="ty">SequencedCollection</span>&lt;<span class="ty">String</span>&gt; rev = original.reversed();  <span class="cm">// [C, B, A]</span>
+rev.addFirst(<span class="st">"Z"</span>);          <span class="cm">// adds to the END of original → [A, B, C, Z]</span>
+original.addFirst(<span class="st">"START"</span>);  <span class="cm">// rev now shows [Z, C, B, A, START]</span>
+<span class="cm">// SequencedMap.putFirst / putLast reorder an EXISTING key too</span></pre>
+    <div class="callout"><b>Gotcha:</b> <code>reversed()</code> is a live view (like <code>subList</code>) — mutating either side is visible on the other. On a <code>SequencedSet</code>, <code>addFirst</code>/<code>addLast</code> of an element already present <b>moves</b> it to that end rather than duplicating. And on an unmodifiable sequenced wrapper, <code>addFirst</code> throws <code>UnsupportedOperationException</code>.</div>
+  </section>
+
+  <!-- ===================== H · MAP METHODS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Modern Map methods — the companion cheat sheet</h2><span class="tag">NewMapMethods</span></div>
+    <table>
+      <thead><tr><th>Method</th><th>Since</th><th>Behaviour</th><th>Classic use</th></tr></thead>
+      <tbody>
+        <tr><td><code>getOrDefault(k, d)</code></td><td>8</td><td>value or <code>d</code> if absent</td><td>safe reads</td></tr>
+        <tr><td><code>putIfAbsent(k, v)</code></td><td>8</td><td>put only if key absent</td><td>lazy init (eager value)</td></tr>
+        <tr><td><code>computeIfAbsent(k, fn)</code></td><td>8</td><td>compute + put if absent (lazy)</td><td><code>map-of-lists</code> grouping</td></tr>
+        <tr><td><code>computeIfPresent(k, bfn)</code></td><td>8</td><td>recompute only if present</td><td>conditional update</td></tr>
+        <tr><td><code>merge(k, v, bfn)</code></td><td>8</td><td>insert <code>v</code>, else combine old+new</td><td><b>word counting</b> <code>merge(w,1,Integer::sum)</code></td></tr>
+        <tr><td><code>Map.of(...)</code> / <code>ofEntries</code></td><td>9</td><td>immutable factory</td><td>constants / test fixtures</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><b>Interview favourite:</b> <code>computeIfAbsent(k, x -&gt; new ArrayList&lt;&gt;()).add(item)</code> is the idiomatic "multimap" — it initializes the list only when the key is new, then adds in the same expression. On <code>ConcurrentHashMap</code>, <code>compute</code>/<code>merge</code> are atomic, so no external synchronization is needed.</div>
+  </section>
+
+  <!-- ===================== I · STRING TEMPLATES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>String templates — proposed, previewed, withdrawn</h2><span class="tag">StringTemplatesDemo</span></div>
+    <div class="flow">
+      <div class="step stack"><div class="box">Java 21 · JEP 430</div><small>1st preview: STR, FMT, RAW processors</small></div>
+      <div class="step stack"><div class="box">Java 22 · JEP 459</div><small>2nd preview: simplified, RAW removed</small></div>
+      <div class="step dead"><div class="box">Java 23</div><small><b>WITHDRAWN</b> — design too complex</small></div>
+      <div class="step surv"><div class="box">Today</div><small>use <code>.formatted()</code> + text blocks</small></div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <div class="kicker">What it looked like</div>
+        <h3>JEP 430 syntax (gone)</h3>
+        <pre class="code" style="font-size:11.5px">
+<span class="cm">// STR = interpolation, FMT = format specifiers</span>
+<span class="ty">String</span> msg = STR.<span class="st">"Hello, \{name}! Age: \{age}"</span>;
+<span class="ty">String</span> pay = FMT.<span class="st">"Salary: $%.2f\{salary}"</span>;
+<span class="cm">// custom SQL/HTML processors could sanitize at</span>
+<span class="cm">// compile time (SQL injection / XSS prevention)</span></pre>
+      </div>
+      <div class="card">
+        <div class="kicker">What to use now</div>
+        <h3>The current best practice</h3>
+        <pre class="code" style="font-size:11.5px">
+<span class="cm">// String.formatted() (Java 15+) — RECOMMENDED</span>
+<span class="ty">String</span> m = <span class="st">"Hi, %s! Age: %d"</span>.formatted(name, age);
+<span class="ty">String</span> json = <span class="st">"""</span>
+<span class="st">    { "name": "%s", "age": %d }"""</span>.formatted(name, age);</pre>
+        <ul class="tight">
+          <li><code>.formatted()</code> — cleanest general case</li>
+          <li><code>MessageFormat</code> — i18n / numbered args</li>
+          <li><code>StringBuilder</code> — hot loops</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout"><b>Why it was proposed:</b> Java string building (<code>+</code>, <code>String.format</code>, <code>StringBuilder</code>, <code>MessageFormat</code>) is verbose and error-prone (wrong arg order = silent bug). <code>String.format</code> is also the slowest at runtime because it re-parses the format string every call. If asked "does Java 21 have string templates?" — the accurate answer is "it did as a preview, but they were removed in 23; use <code>String.formatted()</code> and text blocks."</div>
+  </section>
+
+  <!-- ===================== J · RUN IT — REPO FILE MAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>Run it — repo file map</h2><span class="tag">interview.level5_java17to21</span></div>
+    <p class="run">mvn compile &nbsp;·&nbsp; java --enable-preview -cp target/classes interview.level5_java17to21.&lt;pkg&gt;.&lt;Class&gt;</p>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package (interview.level5_java17to21.…)</th></tr></thead>
+      <tbody>
+        <tr><td>Pattern matching for switch, guards, sealed area()</td><td><code>PatternMatchingSwitchDemo</code></td><td><code>pattern_matching_switch</code></td></tr>
+        <tr><td>Null in switch (<code>case null</code>, <code>null, default</code>)</td><td><code>NullHandlingSwitch</code></td><td><code>pattern_matching_switch</code></td></tr>
+        <tr><td>Sealed + patterns, recursive Expr evaluator</td><td><code>SealedPlusPatterns</code></td><td><code>pattern_matching_switch</code></td></tr>
+        <tr><td>Unnamed patterns &amp; variables (<code>_</code>)</td><td><code>UnnamedPatternsDemo</code></td><td><code>pattern_matching_switch</code></td></tr>
+        <tr><td>Record patterns: deconstruction, nested, generic</td><td><code>RecordPatternsDemo</code></td><td><code>record_patterns</code></td></tr>
+        <tr><td>SequencedCollection / Set / Map, reversed() view</td><td><code>SequencedCollectionsDemo</code></td><td><code>sequenced_collections</code></td></tr>
+        <tr><td>Modern Map methods (merge, computeIfAbsent…)</td><td><code>NewMapMethods</code></td><td><code>sequenced_collections</code></td></tr>
+        <tr><td>String templates concept + alternatives</td><td><code>StringTemplatesDemo</code></td><td><code>string_templates</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><b>Example:</b> <code>java --enable-preview -cp target/classes interview.level5_java17to21.record_patterns.RecordPatternsDemo</code></div>
+  </section>
+
+  <!-- ===================== K · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">K</span><h2>Rapid-fire gotchas</h2><span class="tag">last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Pattern matching &amp; records</div>
+        <ul class="tight">
+          <li><code>case null</code> is opt-in — an all-pattern switch still NPEs on null without it.</li>
+          <li>Dominated/unreachable labels are a <b>compile error</b> (order specific → general).</li>
+          <li>Switch <b>expressions</b> need exhaustiveness; statements only warn.</li>
+          <li>Sealed + records ⇒ no <code>default</code>; adding a subtype breaks every incomplete switch.</li>
+          <li>Record patterns only deconstruct <b>records</b>, not arbitrary classes.</li>
+          <li><code>_</code> = intentionally unused; can repeat in one scope; not for read variables.</li>
+          <li>Nested pattern <code>Line(Point(var x1,var y1), …)</code> replaces 6 accessor lines.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Collections &amp; strings</div>
+        <ul class="tight">
+          <li><code>reversed()</code> is a live <b>view</b>, not a copy — writes propagate both ways.</li>
+          <li><code>SequencedSet.addFirst/Last</code> of an existing element <b>moves</b> it.</li>
+          <li><code>getFirst/getLast</code> throw <code>NoSuchElementException</code> on an empty collection.</li>
+          <li>Before 21, <code>LinkedHashMap</code> had <b>no direct</b> first/last/reverse access.</li>
+          <li><code>computeIfAbsent</code> is the idiomatic multimap builder.</li>
+          <li><code>merge(k,1,Integer::sum)</code> = one-liner frequency counter.</li>
+          <li>String templates were <b>withdrawn in Java 23</b>; use <code>.formatted()</code> + text blocks.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #16 · Level 5 · Staff — Pattern Matching, Records &amp; Sequenced Collections (Java 21, <code>--enable-preview</code>).<br>
+    Source: <code>src/main/java/interview/level5_java17to21/{pattern_matching_switch, record_patterns, sequenced_collections, string_templates}</code>
+  </footer>
+
+</div>
+</body>
+</html>

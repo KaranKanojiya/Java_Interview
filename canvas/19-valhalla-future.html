@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Project Valhalla &amp; Future Java (25/26) — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Project Valhalla &amp; Future Java (25 / 26)</h1>
+    <div class="sub">"Codes like a class, works like an int." Value objects, primitive generics, gatherers, flexible constructors, compact source — and the roadmap that ties them together.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 7 · Principal</span>
+      <span class="badge">Java 25 LTS · preview flags</span>
+      <span class="badge">Valhalla · Amber · Loom</span>
+      <span class="badge">9 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Value objects (Valhalla)</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Primitive / universal generics</span>
+      <span><i class="dot" style="background:var(--old)"></i> Stream Gatherers</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Flexible constructors</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Compact source / instance main</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Roadmap / process</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — the "identity tax" &amp; how Java pays it down</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">Identity tax</div><small>every object = 12–16B header + heap + pointer indirection</small></div>
+      <div class="step surv"><div class="box">value class</div><small>drop identity → flat, no header, stack-allocatable</small></div>
+      <div class="step old"><div class="box">List&lt;int&gt;</div><small>generics specialize over primitives / value types</small></div>
+      <div class="step old"><div class="box">Flat collections</div><small>4–6× less memory, cache-friendly, no autoboxing</small></div>
+      <div class="step dead"><div class="box">Java 29 LTS?</div><small>Valhalla ships — biggest change since generics (Java 5)</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> Today <i>every</i> object carries an identity header even when identity is useless (a <code>Point</code>, a <code>Money</code>, an <code>Integer</code>). Valhalla lets you declare <span class="pill">value class</span> types that behave like <code>int</code> — no header, value equality, flattenable into arrays and generics — while the language (Gatherers, flexible constructors, compact source) keeps getting more expressive in parallel.</div>
+  </section>
+
+  <!-- ===================== B · IDENTITY vs VALUE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Identity objects vs value objects (JEP 401)</h2><span class="tag">Valhalla core</span></div>
+    <div class="grid g2">
+      <div class="card" style="border-color:#2f6f66">
+        <div class="kicker">Identity object — today</div>
+        <h3>A person</h3>
+        <p class="muted">Unique even if same name/age. Defined by <b>where it lives</b>, not just its data.</p>
+        <ul class="tight">
+          <li>Unique memory address; <code>==</code> checks identity</li>
+          <li>Supports <code>synchronized</code>, <code>identityHashCode()</code>, weak refs</li>
+          <li>Cost: 12–16B header, heap alloc, GC pressure, indirection</li>
+          <li><code>new Integer(42) == new Integer(42)</code> → <b>false</b></li>
+        </ul>
+      </div>
+      <div class="card" style="border-color:#4c3f7a">
+        <div class="kicker">Value object — Valhalla</div>
+        <h3>A number</h3>
+        <p class="muted">42 == 42 — there is no "which 42?". Defined <b>purely by its data</b>.</p>
+        <ul class="tight">
+          <li>No identity; <code>==</code> compares <b>fields</b></li>
+          <li>No header → flat in arrays, potentially stack-allocated</li>
+          <li>Implicitly final; all fields implicitly final (immutable)</li>
+          <li>Cannot <code>synchronize</code>, no identity hashCode, no weak refs</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout"><b>The records trap:</b> a <code>record Point(int x,int y)</code> has value <i>semantics</i> (<code>equals</code> compares fields) but is still an <b>identity object</b> — full header, heap-allocated, <code>p1 == p2</code> is <b>false</b>. Records give value semantics, <b>not</b> value performance. A future <span class="pill">value record</span> gives you both. <span class="run">→ IdentityVsValueObjects.java · ValueTypesOverview.java</span></div>
+  </section>
+
+  <!-- ===================== C · MEMORY LAYOUT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Why identity is expensive — memory layout</h2><span class="tag">Diagram</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#7a3b48;background:rgba(251,113,133,.05)">
+        <span class="rlabel">Traditional Point[] — array of POINTERS <span class="sharetag">~32 B / point</span></span>
+        <div class="row">
+          <div class="zone meta">ptr ─┐</div>
+          <div class="zone meta">ptr ─┐</div>
+          <div class="zone meta">ptr ─┐</div>
+          <div class="zone old" style="flex:2"><b>each → separate heap object</b><br><small>Header 12–16B · int x 4B · int y 4B · padding → scattered in heap = cache misses on every hop</small></div>
+        </div>
+      </div>
+      <div class="region heap">
+        <span class="rlabel">value class Point[] — FLAT <span class="sharetag">8 B / point</span></span>
+        <div class="row">
+          <div class="zone eden">x│y</div>
+          <div class="zone eden">x│y</div>
+          <div class="zone eden">x│y</div>
+          <div class="zone eden">x│y</div>
+          <div class="zone eden" style="flex:2"><b>contiguous, no headers</b><br><small>one hop, sequential access → ~75% memory cut + excellent locality</small></div>
+        </div>
+      </div>
+      <div class="callout tip"><b>10M points:</b> traditional <code>~305 MB</code> (24B object + 8B pointer) vs value <code>~76 MB</code> (8B flat) — plus less GC and possible stack allocation. The 8 bytes of real data no longer needs 24–32 bytes of storage. <span class="run">→ ValueTypesOverview.java (demoMemorySavings)</span></div>
+    </div>
+  </section>
+
+  <!-- ===================== D · VALUE CLASS SYNTAX ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>What a value class looks like (Java 25 preview)</h2><span class="tag">Worked example</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Expected syntax</div>
+        <h3>value modifier on the class</h3>
+<pre class="code"><span class="kw">value</span> <span class="kw">class</span> <span class="ty">Point</span> {        <span class="cm">// no identity</span>
+    <span class="kw">int</span> x, y;               <span class="cm">// implicitly final</span>
+    <span class="ty">Point</span>(<span class="kw">int</span> x, <span class="kw">int</span> y) {
+        <span class="kw">this</span>.x = x; <span class="kw">this</span>.y = y;
+    }
+}
+<span class="ty">Point</span> p1 = <span class="kw">new</span> <span class="ty">Point</span>(1,2);
+<span class="ty">Point</span> p2 = <span class="kw">new</span> <span class="ty">Point</span>(1,2);
+p1 == p2;   <span class="cm">// TRUE — value equality!</span>
+
+<span class="cm">// best of both worlds:</span>
+<span class="kw">value</span> <span class="kw">record</span> <span class="ty">Point</span>(<span class="kw">int</span> x,<span class="kw">int</span> y){}</pre>
+        <p class="muted">8 bytes, flat in arrays, potentially stack-allocated, auto equals/hashCode/toString.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Rules</div>
+        <h3>What you can / cannot do</h3>
+        <ul class="tight">
+          <li><b>OK</b> — <code>==</code> compares fields (value equality)</li>
+          <li><b>OK</b> — params, returns, implement interfaces, static members</li>
+          <li><b>NO</b> — <code>synchronized(point)</code> → compile error (no monitor)</li>
+          <li><b>NO</b> — extend it (implicitly <code>final</code>)</li>
+          <li><b>NO</b> — mutable fields (implicitly <code>final</code>)</li>
+          <li><b>NO</b> — weak / soft / phantom references</li>
+          <li><b>NO</b> — <code>null</code> for value objects (use default / Optional)</li>
+        </ul>
+        <div class="callout"><b>Migration:</b> JDK <code>@ValueBased</code> types (<code>Integer</code>, <code>Long</code>, <code>Optional</code>, <code>LocalDate</code>, <code>Instant</code>…) may <i>become</i> value classes. Since Java 16 <code>javac</code> warns on synchronizing them — that code would break.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · PRIMITIVE GENERICS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Primitive &amp; universal generics — killing autoboxing</h2><span class="tag">Valhalla core</span></div>
+    <p class="muted" style="margin:0 0 10px">Today generics only accept reference types: <code>List&lt;int&gt;</code> won't compile, so you box into <code>List&lt;Integer&gt;</code>. Valhalla <b>specializes</b> the generic — <code>List&lt;int&gt;</code> gets an <code>int[]</code> backing, not <code>Object[]</code>.</p>
+    <table>
+      <thead><tr><th>Feature</th><th>List&lt;Integer&gt; (today)</th><th>List&lt;int&gt; (Valhalla)</th></tr></thead>
+      <tbody>
+        <tr><td>Memory / element</td><td><code>~24 bytes</code></td><td><code>4 bytes</code></td></tr>
+        <tr><td>Storage</td><td>pointer → heap object</td><td>flat in backing array</td></tr>
+        <tr><td>Cache behavior</td><td>pointer chasing</td><td>sequential access</td></tr>
+        <tr><td>GC pressure</td><td>1M objects to scan</td><td>zero extra objects</td></tr>
+        <tr><td>Autoboxing</td><td>required</td><td>none</td></tr>
+        <tr><td>Null support</td><td>yes (can store null)</td><td>no (primitives can't be null)</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <div class="kicker">Root cause</div>
+        <h3>Type erasure</h3>
+        <p class="muted"><code>List&lt;String&gt;</code> and <code>List&lt;Integer&gt;</code> are the same class at runtime — everything erases to <code>Object</code>, and <code>int</code> isn't an <code>Object</code>. Primitive generics need <b>specialization / reification</b>: reference generics keep erasure (compatible), primitive/value generics get specialized backing.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">The API zoo collapses</div>
+        <h3>Universal generics unify the mess</h3>
+        <ul class="tight">
+          <li><code>IntStream / LongStream / DoubleStream</code> → <code>Stream&lt;int&gt;</code></li>
+          <li><code>OptionalInt</code> → <code>Optional&lt;int&gt;</code></li>
+          <li><code>ToIntFunction / IntConsumer / IntPredicate</code> → <code>Function&lt;T,int&gt; / Consumer&lt;int&gt; / Predicate&lt;int&gt;</code></li>
+          <li>~42 hand-written primitive functional interfaces → one generic each</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout"><b>Benchmark framing:</b> summing 10M elements, <code>Integer[]</code> is measurably slower than <code>int[]</code> and uses ~6× the memory (~24 MB vs ~4 MB). Value classes + primitive generics compose: <code>value record Point</code> + <code>List&lt;Point&gt;</code> = a flat <code>[x,y,x,y,…]</code> array with zero overhead. <span class="run">→ PrimitiveGenericsDemo.java · ValhallaCollectionPerformance.java</span></div>
+  </section>
+
+  <!-- ===================== F · GATHERERS vs COLLECTORS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Stream Gatherers vs Collectors — custom intermediate ops</h2><span class="tag">JEP 461/473 · final Java 24</span></div>
+    <div class="flow">
+      <div class="step surv"><div class="box">source</div><small>Stream&lt;T&gt;</small></div>
+      <div class="step old"><div class="box">.gather(g)</div><small><b>intermediate</b> — stream → stream, stateful, short-circuitable</small></div>
+      <div class="step old"><div class="box">.map / .filter</div><small>more intermediate ops</small></div>
+      <div class="step eden"><div class="box">.collect(c)</div><small><b>terminal</b> — stream → one result</small></div>
+    </div>
+    <table style="margin-top:6px">
+      <thead><tr><th>Feature</th><th>Collector (Java 8)</th><th>Gatherer (Java 22+, final 24)</th></tr></thead>
+      <tbody>
+        <tr><td>Position</td><td>terminal (end)</td><td>intermediate (middle)</td></tr>
+        <tr><td>Output</td><td>single result</td><td>stream of elements</td></tr>
+        <tr><td>State</td><td>accumulates to final</td><td>can accumulate <b>and</b> emit</td></tr>
+        <tr><td>Short-circuit</td><td>no</td><td>yes</td></tr>
+        <tr><td>Fills the gap</td><td>"how to aggregate"</td><td>"transforms <code>map</code>/<code>filter</code> can't"</td></tr>
+      </tbody>
+    </table>
+    <div class="card" style="margin-top:14px">
+      <div class="kicker">Built-in gatherers</div>
+      <h3>Windowing, scanning, folding, bounded concurrency</h3>
+<pre class="code"><span class="cm">// fixed windows of 3: [1,2,3][4,5,6]...</span>
+numbers.stream().gather(<span class="ty">Gatherers</span>.windowFixed(3));
+<span class="cm">// sliding windows of 3: [1,2,3][2,3,4]...</span>
+numbers.stream().gather(<span class="ty">Gatherers</span>.windowSliding(3));
+<span class="cm">// scan → running accumulation, EMITS each step</span>
+numbers.stream().gather(<span class="ty">Gatherers</span>.scan(() -> 0, <span class="ty">Integer</span>::sum));
+<span class="cm">// fold → reduce as intermediate, emits ONE final</span>
+numbers.stream().gather(<span class="ty">Gatherers</span>.fold(() -> 0, <span class="ty">Integer</span>::sum));
+<span class="cm">// mapConcurrent → parallel map, capped concurrency</span>
+numbers.stream().gather(<span class="ty">Gatherers</span>.mapConcurrent(4, fn));</pre>
+      <p class="muted">Custom transforms map/filter cannot express: windowing, running scans, stateful mapping, rate limiting. <span class="run">→ GatherersVsCollectors.java · StreamGatherersDemo.java</span></p>
+    </div>
+  </section>
+
+  <!-- ===================== G · FLEXIBLE CONSTRUCTORS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Flexible constructor bodies — statements before super()</h2><span class="tag">JEP 447 · final Java 25</span></div>
+    <div class="grid g2">
+      <div class="card" style="border-color:#7a3b48">
+        <div class="kicker">Before Java 22</div>
+        <h3>super()/this() must be first</h3>
+<pre class="code"><span class="kw">class</span> <span class="ty">PositiveInteger</span> <span class="kw">extends</span> <span class="ty">NumberWrapper</span> {
+  <span class="ty">PositiveInteger</span>(<span class="kw">int</span> v) {
+    <span class="kw">if</span> (v &lt;= 0) <span class="kw">throw</span> ...;
+    <span class="kw">super</span>(v);   <span class="cm">// ERROR: must be first!</span>
+  }
+}
+<span class="cm">// workaround: static helper squished in</span>
+<span class="ty">PositiveInteger</span>(<span class="kw">int</span> v){ <span class="kw">super</span>(validate(v)); }
+<span class="cm">// or a static factory of(...) method</span></pre>
+      </div>
+      <div class="card" style="border-color:#4c3f7a">
+        <div class="kicker">Java 22+ (final 25)</div>
+        <h3>Validate / compute before super()</h3>
+<pre class="code"><span class="ty">PositiveInteger</span>(<span class="kw">int</span> v) {
+  <span class="kw">if</span> (v &lt;= 0)
+    <span class="kw">throw</span> <span class="kw">new</span> <span class="ty">IllegalArgumentException</span>(...);
+  <span class="ty">String</span> up = name.strip().toUpperCase();
+  <span class="kw">super</span>(v);   <span class="cm">// no longer needs to be first</span>
+}
+<span class="cm">// STILL ILLEGAL — can't touch 'this' yet:</span>
+<span class="kw">this</span>.extra = 10;
+<span class="kw">super</span>(v);      <span class="cm">// ERROR before super()</span></pre>
+      </div>
+    </div>
+    <div class="callout tip"><b>The rule:</b> you may run statements before <code>super()</code>/<code>this()</code> — validate params, compute locals, log, throw early — but you <b>cannot read/write instance fields or call instance methods</b> until <code>super()</code> completes. The JVM still guarantees the superclass is initialized before subclass state exists; only the syntax rule relaxed. <span class="run">→ FlexibleConstructorsDemo.java</span></div>
+  </section>
+
+  <!-- ===================== H · COMPACT SOURCE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Compact source files &amp; instance main methods</h2><span class="tag">JEP 463 · final Java 25</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Traditional → compact</div>
+        <h3>Kill the Hello-World boilerplate</h3>
+<pre class="code"><span class="cm">// before — 6 concepts to print one line</span>
+<span class="kw">public</span> <span class="kw">class</span> <span class="ty">HelloWorld</span> {
+  <span class="kw">public</span> <span class="kw">static</span> <span class="kw">void</span> main(<span class="ty">String</span>[] a){
+    <span class="ty">System</span>.out.println(<span class="st">"Hello!"</span>);
+  }
+}
+<span class="cm">// after (compact source + java.lang.IO, Java 25)</span>
+<span class="kw">void</span> main() { <span class="ty">IO</span>.println(<span class="st">"Hello!"</span>); }
+<span class="cm">// Java 23+ module import</span>
+<span class="kw">import</span> <span class="kw">module</span> java.base;
+<span class="kw">void</span> main() {
+  <span class="kw">var</span> now = <span class="ty">Instant</span>.now();  <span class="cm">// no imports</span>
+}</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">Launch protocol</div>
+        <h3>Main method selection priority</h3>
+        <table>
+          <thead><tr><th>#</th><th>Signature (static or instance)</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td><code>main(String[] args)</code> — String[] param wins</td></tr>
+            <tr><td>2</td><td><code>main()</code> — no-arg fallback</td></tr>
+          </tbody>
+        </table>
+        <p class="muted">A <code>main</code> with a <code>String[]</code> parameter is preferred over a no-arg <code>main</code>, regardless of <code>static</code>; a method declared in the class beats an inherited one. For an <b>instance</b> main the launcher builds an instance via the no-arg constructor, then calls <code>main()</code> — so it can use <code>this</code> and instance fields.</p>
+        <div class="callout"><b>Not for production:</b> implicit (unnamed) classes live in the unnamed package, can't be referenced by name, and are single-file — meant for education, scripting, prototyping, jshell graduation. <span class="run">→ CompactSourceDemo.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== I · ROADMAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>The Java roadmap — 6-month cadence, LTS every 2 years</h2><span class="tag">Context</span></div>
+    <div class="flow">
+      <div class="step surv"><div class="box">17 LTS · 2021</div><small>sealed, pattern <code>instanceof</code></small></div>
+      <div class="step old"><div class="box">21 LTS · 2023</div><small>virtual threads, record &amp; switch patterns</small></div>
+      <div class="step eden"><div class="box">25 LTS · 2025</div><small>gatherers, flexible ctors, compact source</small></div>
+      <div class="step dead"><div class="box">29 LTS · 2027?</div><small>Valhalla features expected</small></div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card"><div class="kicker">Delivered — Loom</div><h3>Project Loom</h3><p class="muted">Virtual threads, structured concurrency, scoped values (Java 21). 1M+ tasks; blocking code scales like async.</p></div>
+      <div class="card"><div class="kicker">In progress</div><h3>Project Valhalla</h3><p class="muted">Value classes, primitive/universal generics, null-restricted types. 4–6× memory cut; biggest change since generics.</p></div>
+      <div class="card"><div class="kicker">Delivered — Panama</div><h3>Project Panama</h3><p class="muted">Foreign Function &amp; Memory API (Java 22) — call C/C++ safely, replacing JNI.</p></div>
+      <div class="card"><div class="kicker">Ongoing</div><h3>Project Amber</h3><p class="muted">Language productivity: records, sealed, patterns, compact source — less boilerplate.</p></div>
+      <div class="card"><div class="kicker">In progress</div><h3>Project Leyden</h3><p class="muted">Static images / AOT → sub-second startup for serverless &amp; containers.</p></div>
+      <div class="card"><div class="kicker">In progress</div><h3>Project Lilliput</h3><p class="muted">Compact object headers (16B → 8B → 4B) — complements Valhalla's flattening.</p></div>
+    </div>
+    <div class="callout tip"><b>Interview line:</b> "I keep up with Java's evolution — virtual threads for concurrency, Valhalla for performance, pattern matching for cleaner code. I track JEPs and preview features, and target LTS releases (21, 25) in production." <span class="run">→ JavaRoadmap.java</span></div>
+  </section>
+
+  <!-- ===================== J · RUN IT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>Run it — repo file map</h2><span class="tag">interview.level7_java25_26</span></div>
+    <pre class="code"><span class="cm"># compile, then run any demo below</span>
+mvn compile  ·  java --enable-preview -cp target/classes interview.level7_java25_26.&lt;pkg&gt;.&lt;Class&gt;</pre>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package (interview.level7_java25_26.·)</th></tr></thead>
+      <tbody>
+        <tr><td>Identity vs value objects</td><td><code>IdentityVsValueObjects</code></td><td><code>value_types</code></td></tr>
+        <tr><td>Value classes — full overview (JEP 401)</td><td><code>ValueTypesOverview</code></td><td><code>value_types</code></td></tr>
+        <tr><td>Valhalla collection performance</td><td><code>ValhallaCollectionPerformance</code></td><td><code>value_types</code></td></tr>
+        <tr><td>Primitive / universal generics</td><td><code>PrimitiveGenericsDemo</code></td><td><code>primitive_generics</code></td></tr>
+        <tr><td>Gatherers vs Collectors</td><td><code>GatherersVsCollectors</code></td><td><code>stream_gatherers</code></td></tr>
+        <tr><td>Stream gatherers deep-dive</td><td><code>StreamGatherersDemo</code></td><td><code>stream_gatherers</code></td></tr>
+        <tr><td>Flexible constructor bodies (JEP 447)</td><td><code>FlexibleConstructorsDemo</code></td><td><code>flexible_constructors</code></td></tr>
+        <tr><td>Compact source / instance main (JEP 463)</td><td><code>CompactSourceDemo</code></td><td><code>compact_source</code></td></tr>
+        <tr><td>Java roadmap &amp; projects</td><td><code>JavaRoadmap</code></td><td><code>compact_source</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><b>Note:</b> Valhalla/preview syntax (<code>value class</code>, <code>List&lt;int&gt;</code>, <code>Gatherers</code>, <code>import module</code>) isn't all available on Java 21 — these demos compile on the repo's Java 21 by showing the concepts with equivalent code and commented future syntax.</div>
+  </section>
+
+  <!-- ===================== K · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">K</span><h2>Rapid-fire gotchas</h2><span class="tag">Last-minute</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Valhalla &amp; value types</div>
+        <ul class="tight">
+          <li>Records = value <b>semantics</b>, not value <b>performance</b> — still identity objects.</li>
+          <li>Value class <code>==</code> compares fields; no <code>synchronized</code>, no identity hashCode.</li>
+          <li>Value classes are implicitly <code>final</code> with implicitly <code>final</code> fields.</li>
+          <li>"Identity tax" = 12–16B header for 8B of data + pointer indirection = cache misses.</li>
+          <li>Synchronizing on <code>Integer</code>/<code>@ValueBased</code> types will break — warned since Java 16.</li>
+          <li><code>List&lt;int&gt;</code> can't hold <code>null</code>; erasure stays for reference generics only.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Language features</div>
+        <ul class="tight">
+          <li>Gatherer = <b>intermediate</b> (stream→stream, stateful, short-circuits); Collector = <b>terminal</b>.</li>
+          <li><code>scan</code> emits every step; <code>fold</code> emits one final value.</li>
+          <li>Before <code>super()</code> you can validate/compute but <b>never touch <code>this</code></b>.</li>
+          <li>Main selection: <code>main(String[])</code> beats no-arg <code>main()</code> (static or instance); declared beats inherited.</li>
+          <li>Implicit classes: unnamed package, single-file, not referenceable — scripts only.</li>
+          <li><code>import module java.base</code> pulls in all its exported packages; ambiguities need explicit imports.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #19 · Level 7 · Principal — Project Valhalla &amp; Future Java (25/26) ·
+    source: <code>src/main/java/interview/level7_java25_26/{value_types, primitive_generics, stream_gatherers, flexible_constructors, compact_source}</code>
+  </footer>
+
+</div>
+</body>
+</html>

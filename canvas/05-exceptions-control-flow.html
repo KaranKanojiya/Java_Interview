@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Exceptions &amp; Control Flow — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Exceptions &amp; Control Flow</h1>
+    <div class="sub">The Throwable family tree, checked vs unchecked, <code>throw</code> vs <code>throws</code>, and the return-value tricks that catch out mid-level candidates.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 1 · Core Java</span>
+      <span class="badge">Mid-Level</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">5 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Checked (compiler-enforced)</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Unchecked (RuntimeException)</span>
+      <span><i class="dot" style="background:var(--old)"></i> Error (fatal — don't catch)</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Custom exception</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Resource / try-with-resources</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Control flow</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — life of a thrown exception</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step surv"><div class="box">throw new X()</div><small>an exception <b>object</b> is created &amp; thrown</small></div>
+      <div class="step old"><div class="box">stack unwinds</div><small>JVM pops frames looking for a matching <code>catch</code></small></div>
+      <div class="step eden"><div class="box">first match wins</div><small>most-specific <code>catch</code> that fits runs</small></div>
+      <div class="step dead"><div class="box">finally always runs</div><small>even on return/throw — can <b>override</b> both</small></div>
+      <div class="step dead"><div class="box">uncaught?</div><small>propagates to <code>main</code> → thread dies + stack trace</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> <code>throw</code> creates and hurls an exception object; the JVM walks <i>up</i> the call stack unwinding frames until it finds a <code>catch</code> whose type matches (or the thread dies), and a <code>finally</code> block runs on the way out — so a <code>return</code> or <code>throw</code> inside <code>finally</code> silently replaces whatever the <code>try</code>/<code>catch</code> was going to do.</div>
+  </section>
+
+  <!-- ===================== B · THE HIERARCHY ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>The Throwable hierarchy — checked vs unchecked</h2><span class="tag">Foundation</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#2f6f66;background:rgba(45,212,191,.05)">
+        <span class="rlabel">java.lang.Throwable — the ONLY type you can throw or catch <span class="sharetag">root</span></span>
+        <div class="row">
+          <div class="zone old" style="flex:1">
+            <b>Error</b>
+            <small>Unrecoverable JVM-level failure — <code>OutOfMemoryError</code>, <code>StackOverflowError</code>. <b>Unchecked.</b> Do NOT catch.</small>
+          </div>
+          <div class="zone eden" style="flex:2">
+            <b>Exception</b>
+            <small><b>Checked</b> by default (everything <i>except</i> the RuntimeException branch). Compiler forces handle-or-declare: <code>IOException</code>, <code>SQLException</code>, <code>FileNotFoundException</code>, and <span style="color:var(--meta)"><code>OrderNotFoundException</code></span>.</small>
+            <div class="row" style="margin-top:8px">
+              <div class="zone surv" style="flex:1"><b>RuntimeException</b><br><small><b>Unchecked</b> — no <code>throws</code> needed. <code>NullPointerException</code>, <code>ArithmeticException</code>, <code>IllegalArgumentException</code>, <code>IndexOutOfBoundsException</code>.</small></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="callout"><b>Interview line:</b> "Checked = compiler-enforced; unchecked = <code>RuntimeException</code> and <code>Error</code> subclasses." The rule of thumb: <b>checked</b> for recoverable, expected conditions the caller should handle; <b>unchecked</b> for programming bugs (bad args, null derefs) that shouldn't happen if the code is correct.</div>
+    </div>
+
+    <div class="grid g3" style="margin-top:6px">
+      <div class="card">
+        <div class="kicker">Checked</div>
+        <h3>Handle or declare</h3>
+        <p class="muted">Subclasses of <code>Exception</code> (excluding <code>RuntimeException</code>). The compiler <b>refuses to build</b> unless you <code>try/catch</code> them or add <code>throws</code>.</p>
+        <p class="muted">Repo example: <span style="color:var(--meta)"><code>OrderNotFoundException extends Exception</code></span>.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Unchecked</div>
+        <h3>RuntimeException</h3>
+        <p class="muted">No <code>throws</code>, no forced <code>catch</code>. Signals a bug: <code>divide(10,0)</code> throws <code>ArithmeticException</code> — nothing declared it.</p>
+        <p class="muted">Catchable, but usually you fix the code instead.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Error</div>
+        <h3>Leave it alone</h3>
+        <p class="muted">JVM is in trouble (<code>OutOfMemoryError</code>). Technically catchable, but you can't meaningfully recover — let it kill the thread.</p>
+        <div class="callout" style="margin:8px 0 0"><code>catch (Throwable)</code> swallows <b>Errors</b> too — almost always wrong.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== C · THROW vs THROWS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2><code>throw</code> vs <code>throws</code> (Q7)</h2><span class="tag">ThrowVsThrows.java</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Straight from the source header</div>
+        <table>
+          <thead><tr><th></th><th><code>throw</code></th><th><code>throws</code></th></tr></thead>
+          <tbody>
+            <tr><td>Where</td><td>inside a method <b>body</b></td><td>in the method <b>signature</b></td></tr>
+            <tr><td>Followed by</td><td>an exception <b>object</b><br><code>throw new X("msg")</code></td><td>exception <b>class</b> name(s)<br><code>throws IOException, SQLException</code></td></tr>
+            <tr><td>How many</td><td>exactly <b>one</b> at a time</td><td><b>many</b>, comma-separated</td></tr>
+            <tr><td>Meaning</td><td>"do it now"</td><td>"this method <i>might</i> — caller must handle or propagate"</td></tr>
+            <tr><td>Needed for</td><td>any exception</td><td>only <b>checked</b> exceptions</td></tr>
+          </tbody>
+        </table>
+        <div class="callout tip"><b>Memory hook:</b> <code>throw</code>s (with the object) is the <i>action</i>; <code>throws</code> (with the class) is the <i>promise</i>.</div>
+      </div>
+      <div class="card">
+        <div class="kicker">Worked example</div>
+<pre class="code"><span class="cm">// throws — DECLARES it might throw (checked)</span>
+<span class="kw">static</span> <span class="ty">String</span> readFile(<span class="ty">String</span> path)
+        <span class="kw">throws</span> <span class="ty">FileNotFoundException</span> {
+    <span class="kw">if</span> (path == <span class="kw">null</span>)
+        <span class="kw">throw new</span> <span class="ty">FileNotFoundException</span>(<span class="st">"null!"</span>);
+    <span class="kw">return</span> <span class="st">"file contents"</span>;         <span class="cm">// throw = the action</span>
+}
+
+<span class="cm">// RuntimeException needs NO throws clause</span>
+<span class="kw">static int</span> divide(<span class="kw">int</span> a, <span class="kw">int</span> b) {
+    <span class="kw">if</span> (b == <span class="kw">0</span>)
+        <span class="kw">throw new</span> <span class="ty">ArithmeticException</span>(<span class="st">"/ by zero"</span>);
+    <span class="kw">return</span> a / b;
+}
+
+<span class="cm">// multiple checked types in one throws</span>
+<span class="kw">static void</span> risky()
+    <span class="kw">throws</span> <span class="ty">FileNotFoundException</span>, <span class="ty">InterruptedException</span> { }</pre>
+        <p class="muted"><span class="run">→ ThrowVsThrows.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== D · TRY-CATCH-FINALLY RETURN FLOW ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>The <code>finally</code> return trap — what does <code>m1()</code> return?</h2><span class="tag">TryCatchFinallyReturnFlow.java</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">The actual repo puzzle</div>
+<pre class="code"><span class="kw">public static int</span> m1() {
+    <span class="kw">try</span> {
+        <span class="kw">return</span> <span class="kw">1</span>/<span class="kw">0</span>;          <span class="cm">// throws ArithmeticException</span>
+    } <span class="kw">catch</span> (<span class="ty">Exception</span> e) {
+        <span class="ty">System</span>.out.println(<span class="st">"hello"</span>);
+    } <span class="kw">finally</span> {
+        <span class="kw">return</span> <span class="kw">3</span>;             <span class="cm">// finally RETURNS → wins</span>
+    }
+}
+<span class="cm">// prints:  hello</span>
+<span class="cm">// returns: 3     (NOT an exception, NOT 0)</span></pre>
+        <div class="callout"><b>Why:</b> <code>1/0</code> throws before <code>try</code> can return. The <code>catch</code> prints "hello". Then <code>finally</code> executes <code>return 3</code> — a <code>return</code> in <code>finally</code> <b>discards the pending exception</b> and any earlier return. Result: <code>3</code>, no exception ever escapes.</div>
+      </div>
+      <div class="card">
+        <div class="kicker">The precedence rule</div>
+        <h3>How the return value is decided</h3>
+        <table>
+          <thead><tr><th>Scenario</th><th>What wins</th></tr></thead>
+          <tbody>
+            <tr><td><code>finally</code> has a <code>return</code></td><td><b>finally's value</b> — always overrides try/catch</td></tr>
+            <tr><td><code>finally</code> has a <code>throw</code></td><td><b>finally's exception</b> — masks the original</td></tr>
+            <tr><td><code>try</code> returns, <code>finally</code> just runs code</td><td>try's value (finally's side effects still happen)</td></tr>
+            <tr><td><code>try</code> returns a primitive, finally mutates the var</td><td>the value was <b>already copied</b> — mutation ignored</td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>Interview verdict:</b> a <code>return</code> (or <code>throw</code>) inside <code>finally</code> is an <b>anti-pattern</b> — it silently swallows exceptions. Never do it in real code; know it cold for the whiteboard.</div>
+        <p class="muted"><span class="run">→ TryCatchFinallyReturnFlow.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · MULTI-CATCH ORDER ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Multi-catch ordering — specific before general</h2><span class="tag">ExceptionOrder.java</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Correct order (compiles &amp; runs)</div>
+<pre class="code"><span class="kw">try</span> {
+    <span class="ty">System</span>.out.println(<span class="kw">10</span> / <span class="kw">0</span>);
+} <span class="kw">catch</span> (<span class="ty">ArithmeticException</span> ae) {   <span class="cm">// specific FIRST</span>
+    <span class="ty">System</span>.out.println(<span class="st">"Arithmetic: "</span> + ae.getMessage());
+} <span class="kw">catch</span> (<span class="ty">Exception</span> e) {              <span class="cm">// general LAST</span>
+    <span class="ty">System</span>.out.println(e.getMessage());
+}
+<span class="cm">// output: Arithmetic exception : / by zero</span></pre>
+        <p class="muted">Catch blocks are tested <b>top-to-bottom</b>; the first assignable type wins. Subtypes must come before supertypes.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Reverse it → compile error</div>
+<pre class="code"><span class="kw">try</span> { ... }
+<span class="kw">catch</span> (<span class="ty">Exception</span> e) { ... }            <span class="cm">// general first...</span>
+<span class="kw">catch</span> (<span class="ty">ArithmeticException</span> ae) { ... }  <span class="cm">// UNREACHABLE!</span>
+<span class="cm">// error: exception ArithmeticException has</span>
+<span class="cm">//        already been caught</span></pre>
+        <div class="callout"><b>Gotcha:</b> putting a supertype first makes later, more-specific catches <b>unreachable code</b> — a hard <b>compile error</b>, not a warning.</div>
+        <div class="callout tip"><b>Java 7+ union catch:</b> <code>catch (IOException | SQLException e)</code> handles siblings in one block. The types must be <b>disjoint</b> (no subtype relationship), and <code>e</code> is implicitly <code>final</code>.</div>
+        <p class="muted"><span class="run">→ ExceptionOrder.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== F · CUSTOM EXCEPTIONS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Custom exceptions — <code>OrderNotFoundException</code></h2><span class="tag">OrderNotFoundException.java · Test.java</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Define it — extend Exception (checked)</div>
+<pre class="code"><span class="kw">public class</span> <span class="ty">OrderNotFoundException</span>
+        <span class="kw">extends</span> <span class="ty">Exception</span> {          <span class="cm">// checked</span>
+
+    <span class="kw">public</span> <span class="ty">OrderNotFoundException</span>(<span class="ty">String</span> message) {
+        <span class="kw">super</span>(message);            <span class="cm">// pass to getMessage()</span>
+    }
+}</pre>
+        <div class="obj" style="margin-top:8px">
+          <div class="seg"><b>extends Exception</b> <small>· checked → callers must handle/declare</small></div>
+          <div class="seg"><b>extends RuntimeException</b> <small>· unchecked → no <code>throws</code> needed</small></div>
+          <div class="seg"><b>super(message)</b> <small>· stores the detail for <code>getMessage()</code></small></div>
+          <div class="seg"><b>super(message, cause)</b> <small>· wrap the original — preserves the chain</small></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="kicker">Use it — throw &amp; propagate</div>
+<pre class="code"><span class="kw">public void</span> getOrder(<span class="kw">int</span> orderId)
+        <span class="kw">throws</span> <span class="ty">OrderNotFoundException</span> {   <span class="cm">// declare</span>
+    <span class="kw">if</span> (orderId == <span class="kw">101</span>)
+        <span class="kw">throw new</span> <span class="ty">OrderNotFoundException</span>(
+            <span class="st">"Order not found: "</span> + orderId);
+    <span class="kw">else</span>
+        <span class="ty">System</span>.out.println(<span class="st">"Order found: "</span> + orderId);
+}
+
+<span class="kw">public static void</span> main(<span class="ty">String</span>[] args)
+        <span class="kw">throws</span> <span class="ty">OrderNotFoundException</span> {   <span class="cm">// propagate</span>
+    <span class="kw">new</span> <span class="ty">Test</span>().getOrder(<span class="kw">101</span>);          <span class="cm">// uncaught → crashes</span>
+}</pre>
+        <div class="callout"><b>What Test.java shows:</b> because it's <b>checked</b>, both <code>getOrder</code> and <code>main</code> must <code>throws</code> it. <code>main</code> only <i>propagates</i> (never catches), so calling <code>getOrder(101)</code> prints a stack trace and exits non-zero. That is the "declare and don't handle" path.</div>
+        <p class="muted"><span class="run">→ OrderNotFoundException.java · Test.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== G · TRY-WITH-RESOURCES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>try-with-resources — auto-close, no leaks</h2><span class="tag">Best practice</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">The modern idiom</div>
+<pre class="code"><span class="cm">// resource must implement AutoCloseable</span>
+<span class="kw">try</span> (<span class="ty">BufferedReader</span> r =
+         <span class="kw">new</span> <span class="ty">BufferedReader</span>(<span class="kw">new</span> <span class="ty">FileReader</span>(path))) {
+    <span class="kw">return</span> r.readLine();
+}                            <span class="cm">// r.close() auto-called here</span>
+<span class="cm">// closed in REVERSE order, BEFORE any catch/finally</span>
+<span class="cm">// even if readLine() throws</span></pre>
+        <p class="muted">Replaces the error-prone <code>finally { if (r != null) r.close(); }</code> dance. Multiple resources: separate with <code>;</code>.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Why it beats manual finally</div>
+        <ul class="tight">
+          <li><b>No leak</b> — <code>close()</code> runs even when the body throws.</li>
+          <li><b>Reverse order</b> — last opened is first closed.</li>
+          <li><b>Suppressed exceptions</b> — if both the body <i>and</i> <code>close()</code> throw, the body's exception propagates and the close-exception is attached via <code>getSuppressed()</code> (with old <code>finally</code> it would be <b>lost</b>).</li>
+          <li>Requires <code>AutoCloseable</code> / <code>Closeable</code>.</li>
+        </ul>
+        <div class="callout tip"><b>Say this:</b> "try-with-resources gives deterministic cleanup and preserves the primary exception via suppressed exceptions — a plain <code>finally</code> that also throws would mask the real cause."</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== H · RUN IT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Run it — repo file map</h2><span class="tag">interview.level1_core.exceptions</span></div>
+    <div class="card">
+      <p class="muted mono">mvn compile &nbsp;·&nbsp; java --enable-preview -cp target/classes interview.level1_core.exceptions.&lt;Class&gt;</p>
+      <table>
+        <thead><tr><th>Concept (canvas §)</th><th>Class</th><th>Package</th></tr></thead>
+        <tbody>
+          <tr><td>throw vs throws, checked/unchecked (B, C)</td><td><code>ThrowVsThrows</code></td><td><code>exceptions</code></td></tr>
+          <tr><td>finally return trap (D)</td><td><code>TryCatchFinallyReturnFlow</code></td><td><code>exceptions</code></td></tr>
+          <tr><td>Multi-catch ordering (E)</td><td><code>ExceptionOrder</code></td><td><code>exceptions</code></td></tr>
+          <tr><td>Custom checked exception (F)</td><td><code>OrderNotFoundException</code></td><td><code>exceptions</code></td></tr>
+          <tr><td>Throw &amp; propagate a custom exception (F)</td><td><code>Test</code></td><td><code>exceptions</code></td></tr>
+        </tbody>
+      </table>
+      <div class="callout"><b>Try it:</b> run <code>ExceptionOrder</code> → prints <code>Arithmetic exception : / by zero</code>. Run <code>TryCatchFinallyReturnFlow</code> → prints <code>hello</code> then <code>3</code>. Run <code>Test</code> → uncaught <code>OrderNotFoundException</code> stack trace (declared, never caught).</div>
+    </div>
+  </section>
+
+  <!-- ===================== I · GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Rapid-fire gotchas</h2><span class="tag">Say these out loud</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <ul class="tight">
+          <li><b><code>return</code>/<code>throw</code> in <code>finally</code></b> silently swallows the pending exception and any earlier return — never ship it.</li>
+          <li><b>Order catches specific → general.</b> Supertype first = unreachable-code <b>compile error</b>.</li>
+          <li><b><code>throws</code> is only for checked types.</b> <code>RuntimeException</code>/<code>Error</code> need no declaration.</li>
+          <li><b>Only <code>Throwable</code> subtypes</b> can be thrown or caught — nothing else.</li>
+          <li><b><code>System.exit()</code> skips <code>finally</code></b> — the JVM halts before it runs.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <ul class="tight">
+          <li><b>Never <code>catch (Throwable)</code> or empty <code>catch {}</code></b> — you swallow <code>Error</code>s and hide bugs.</li>
+          <li><b>Wrap, don't lose the cause:</b> <code>throw new AppException(msg, e)</code> preserves the stack via chaining.</li>
+          <li><b>Multi-catch types must be disjoint</b> — can't list a type and its subtype together; <code>e</code> is implicitly final.</li>
+          <li><b>try-with-resources</b> closes in reverse order and keeps the primary exception (close-errors go to <code>getSuppressed()</code>).</li>
+          <li><b>Checked in an overriding method</b> can't broaden the parent's <code>throws</code> list — only narrow it.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <b>Exceptions &amp; Control Flow</b> — Canvas #05 · Level 1 (Core Java) ·
+    Source: <code>src/main/java/interview/level1_core/exceptions</code> ·
+    Classes: <code>ExceptionOrder · OrderNotFoundException · Test · ThrowVsThrows · TryCatchFinallyReturnFlow</code> ·
+    Java Interview Prep repo.
+  </footer>
+
+</div>
+</body>
+</html>

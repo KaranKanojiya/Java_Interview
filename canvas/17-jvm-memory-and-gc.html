@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JVM Memory &amp; Garbage Collection — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>JVM Memory &amp; Garbage Collection</h1>
+    <div class="sub">Where objects live, how they die, and how the JVM cleans up — high-level story + low-level mechanics.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 6 · JVM Internals</span>
+      <span class="badge">Staff / Principal</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">8 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Eden / new objects</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Survivor (S0/S1)</span>
+      <span><i class="dot" style="background:var(--old)"></i> Old / Tenured</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Metaspace (native)</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Per-thread stack</span>
+      <span><i class="dot" style="background:var(--gc)"></i> GC / process</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — life of an object</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">new Foo()</div><small>allocated in <b>Eden</b></small></div>
+      <div class="step eden"><div class="box">Eden fills up</div><small>triggers a <b>Minor GC</b> (short stop-the-world)</small></div>
+      <div class="step surv"><div class="box">Survivor S0↔S1</div><small>live objects copied out; age++ each cycle</small></div>
+      <div class="step old"><div class="box">Old Gen</div><small>promoted after <code>MaxTenuringThreshold</code> (G1 def. 15)</small></div>
+      <div class="step dead"><div class="box">Reclaimed</div><small>unreachable → swept by <b>Major/Full GC</b></small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> Objects are born in Eden, most die young (generational hypothesis: ~80–98% become garbage fast), survivors get copied between S0/S1 aging up, long-livers are promoted to Old Gen, and anything no longer reachable from a <b>GC root</b> is collected. You never call <code>free()</code> — reachability decides life and death.</div>
+  </section>
+
+  <!-- ===================== B · MEMORY MAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>JVM runtime memory areas — the map</h2><span class="tag">Low level</span></div>
+    <div class="memmap">
+      <div class="region heap">
+        <span class="rlabel">Heap — shared across all threads <span class="sharetag">GC-managed</span></span>
+        <div class="row">
+          <div class="zone eden"><b>Young Generation</b>
+            <div class="row" style="margin-top:8px">
+              <div class="zone eden" style="flex:2">Eden<br><small>new objects land here</small></div>
+              <div class="zone surv">S0</div>
+              <div class="zone surv">S1</div>
+            </div>
+            <small>~1/3 of heap · Minor GC · fast, short pauses</small>
+          </div>
+          <div class="zone old"><b>Old Generation (Tenured)</b><br><small>survivors of many Minor GCs · large objects · ~2/3 of heap · Major/Full GC (slower)</small></div>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="region" style="flex:1;border-color:#7a3b48;background:rgba(251,113,133,.05)">
+          <span class="rlabel">Metaspace — native memory <span class="sharetag">off-heap</span></span>
+          <div class="zone meta"><b>Class metadata</b><br><small>klass structures, method bytecode, constant pools, static fields (since Java 8). Replaced PermGen. Auto-grows (OS-limited).</small></div>
+        </div>
+        <div class="region" style="flex:1;border-color:#2a5f7a;background:rgba(56,189,248,.05)">
+          <span class="rlabel">Per-thread areas <span class="sharetag">one set per thread</span></span>
+          <div class="row">
+            <div class="zone stack"><b>JVM Stack</b><br><small>frames: local vars, operand stack, references</small></div>
+            <div class="zone stack"><b>PC Register</b><br><small>address of current bytecode</small></div>
+            <div class="zone stack"><b>Native Stack</b><br><small>JNI / native calls</small></div>
+          </div>
+        </div>
+      </div>
+      <div class="callout"><b>Interview trap:</b> the <b>String pool</b> moved from PermGen → <b>Heap</b> in Java 7. <b>Static variables</b> moved to Heap in Java 8. Metaspace holds <i>class metadata</i>, not object data. <span class="run">→ MetaspaceVsPermGen.java · JvmMemoryModelDemo.java</span></div>
+    </div>
+  </section>
+
+  <!-- ===================== C · OBJECT + STACK/HEAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Anatomy of a Java object &amp; Stack vs Heap</h2><span class="tag">Low level</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Object layout on the heap (64-bit HotSpot)</div>
+        <h3>What <code>new Employee()</code> actually is</h3>
+        <div class="obj">
+          <div class="seg"><b>Mark Word</b> — 8 bytes <small>· hashcode, GC age, lock/biased-lock bits</small></div>
+          <div class="seg"><b>Klass Pointer</b> — 4 bytes* <small>· points to class metadata in Metaspace (*compressed oops)</small></div>
+          <div class="seg"><b>Instance fields</b> <small>· the actual data (ints, refs to other heap objects)</small></div>
+          <div class="seg"><b>Padding</b> <small>· aligned to 8-byte boundary</small></div>
+        </div>
+        <p class="muted">Header ≈ 12–16 bytes before any field. This is why millions of tiny objects are expensive — and why <b>escape analysis</b> (§G) and <b>value types</b> (canvas #19) matter.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Where things live</div>
+        <h3>Stack vs Heap</h3>
+        <table>
+          <thead><tr><th></th><th>Stack</th><th>Heap</th></tr></thead>
+          <tbody>
+            <tr><td>Stores</td><td>primitives, local vars, <b>references</b>, method frames</td><td>objects, instance fields, arrays</td></tr>
+            <tr><td>Scope</td><td>per-thread (private)</td><td>shared across threads</td></tr>
+            <tr><td>Lifetime</td><td>frame pop (method return)</td><td>until unreachable → GC</td></tr>
+            <tr><td>Speed</td><td>very fast (push/pop)</td><td>slower (alloc + GC)</td></tr>
+            <tr><td>Error</td><td><code>StackOverflowError</code></td><td><code>OutOfMemoryError</code></td></tr>
+          </tbody>
+        </table>
+        <p class="muted"><code>Employee e = new Employee();</code> → <b>reference <span style="color:var(--stack)">e</span> on the stack</b>, <b>object on the <span style="color:var(--old)">heap</span></b>. <span class="run">→ StackVsHeap.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== D · WORKED EXAMPLE (WHERE IT'S STORED) ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Worked example — where does each part get stored?</h2><span class="tag">class · abstract · interface · static · local</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">One small program</div>
+<pre class="code"><span class="kw">interface</span> <span class="ty">Auditable</span> {                 <span class="cm">// metadata → Metaspace</span>
+    <span class="kw">String</span> VERSION = <span class="st">"1.0"</span>;          <span class="cm">// implicitly public static final → constant pool</span>
+    <span class="kw">void</span> audit();                       <span class="cm">// abstract signature → Metaspace</span>
+}
+<span class="kw">abstract class</span> <span class="ty">Person</span> {                <span class="cm">// abstract → metadata only, NEVER instantiated</span>
+    <span class="kw">static int</span> count = 0;              <span class="cm">// static field → Heap (since Java 8)</span>
+    <span class="kw">String</span> name;                        <span class="cm">// instance field → inside each object (Heap)</span>
+    <span class="kw">abstract</span> <span class="kw">String</span> role();            <span class="cm">// abstract method: signature only, no body</span>
+}
+<span class="kw">class</span> <span class="ty">Employee</span> <span class="kw">extends</span> <span class="ty">Person</span> <span class="kw">implements</span> <span class="ty">Auditable</span> {
+    <span class="kw">int</span> id;                             <span class="cm">// instance field → Heap</span>
+    <span class="kw">public</span> <span class="kw">String</span> role(){ <span class="kw">return</span> <span class="st">"EMP"</span>; } <span class="cm">// method bytecode → Metaspace</span>
+    <span class="kw">public</span> <span class="kw">void</span> audit(){ }
+}
+
+<span class="kw">void</span> demo() {
+    <span class="ty">Employee</span> e = <span class="kw">new</span> <span class="ty">Employee</span>();     <span class="cm">// ref 'e' → Stack ; object → Heap</span>
+    <span class="kw">String</span> s = <span class="st">"hello"</span>;                 <span class="cm">// literal → String pool (in Heap)</span>
+    <span class="kw">int</span> x = 42;                          <span class="cm">// primitive local → Stack</span>
+    <span class="ty">Person</span>.count++;                      <span class="cm">// static field lives on Heap</span>
+}</pre>
+      </div>
+      <div class="card">
+        <div class="kicker">The answer, element by element</div>
+        <h3>Where each part lands</h3>
+        <table>
+          <thead><tr><th>Program element</th><th>Stored in</th></tr></thead>
+          <tbody>
+            <tr><td>Class / abstract / interface <b>metadata</b> (field layout, method bytecode, constant pool, vtable)</td><td><span style="color:var(--meta)">Metaspace</span> (native)</td></tr>
+            <tr><td><b>Abstract class &amp; interface</b> themselves</td><td><span style="color:var(--meta)">Metaspace</span> only — never instantiated, so no heap object</td></tr>
+            <tr><td><code>new Employee()</code> <b>object</b></td><td><span style="color:var(--old)">Heap</span> — holds <code>id</code> + inherited <code>name</code></td></tr>
+            <tr><td><b>Instance fields</b> (<code>name</code>, <code>id</code>)</td><td><span style="color:var(--old)">Heap</span>, inside the object</td></tr>
+            <tr><td><b>static fields</b> (<code>count</code>)</td><td><span style="color:var(--old)">Heap</span> (Java 8+; was PermGen ≤7)</td></tr>
+            <tr><td><b>Interface constant</b> (<code>VERSION</code>)</td><td>Constant pool; inlined if compile-time constant</td></tr>
+            <tr><td><b>Local primitive</b> (<code>x</code>)</td><td><span style="color:var(--stack)">Stack</span> frame</td></tr>
+            <tr><td><b>References</b> (<code>e</code>, <code>s</code>)</td><td><span style="color:var(--stack)">Stack</span> → point into <span style="color:var(--old)">Heap</span></td></tr>
+            <tr><td><b>Method bytecode</b> (<code>role</code>, <code>audit</code>)</td><td><span style="color:var(--meta)">Metaspace</span></td></tr>
+            <tr><td><b>String literal</b> (<code>"hello"</code>)</td><td>String pool (in <span style="color:var(--old)">Heap</span>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 3-column placement visual -->
+    <div class="memmap" style="margin-top:14px">
+      <div class="row">
+        <div class="region" style="flex:1;border-color:#2a5f7a;background:rgba(56,189,248,.05)">
+          <span class="rlabel">Stack — thread running demo()</span>
+          <div class="zone stack"><b>frame: demo()</b>
+            <ul class="tight" style="margin-top:6px">
+              <li><code>x = 42</code> (primitive)</li>
+              <li><code>e</code> → ref&nbsp;╾╾┐</li>
+              <li><code>s</code> → ref&nbsp;╾╾┐</li>
+            </ul>
+          </div>
+        </div>
+        <div class="region" style="flex:1.2;border-color:#5a4a8a;background:rgba(167,139,250,.05)">
+          <span class="rlabel">Heap — shared, GC-managed</span>
+          <div class="zone old"><b>Employee object</b><br><small>┌╼ id = 0<br>└╼ name = null &nbsp;<i>(inherited from Person)</i></small></div>
+          <div class="zone old" style="margin-top:8px"><b>static Person.count</b><br><small>one copy for the whole class</small></div>
+          <div class="zone eden" style="margin-top:8px"><b>String pool</b><br><small>"hello" ╾ shared literal</small></div>
+        </div>
+        <div class="region" style="flex:1;border-color:#7a3b48;background:rgba(251,113,133,.05)">
+          <span class="rlabel">Metaspace — native, one per class</span>
+          <div class="zone meta"><b>class Person / Employee / Auditable</b><br><small>field layout · method bytecode (<code>role</code>, <code>audit</code>) · constant pool · vtable</small></div>
+        </div>
+      </div>
+      <div class="callout tip"><b>The mental model:</b> every <code>Employee</code> instance carries its <i>own copy</i> of instance fields (<code>id</code>, <code>name</code>) on the <span style="color:var(--old)">heap</span>, but <i>shares one copy</i> of the class metadata (method code, layout) in <span style="color:var(--meta)">Metaspace</span> and <i>one copy</i> of each static field on the <span style="color:var(--old)">heap</span>. References always sit on the <span style="color:var(--stack)">stack</span> and point <i>into</i> the heap.</div>
+    </div>
+
+    <!-- abstract vs interface storage nuance -->
+    <div class="grid g2" style="margin-top:6px">
+      <div class="card">
+        <h3>Abstract class — storage view</h3>
+        <ul class="tight">
+          <li>Cannot be <code>new</code>-ed → <b>no object of its own</b> on the heap.</li>
+          <li><b>Can</b> declare instance fields &amp; a constructor — those fields live inside <i>subclass</i> objects on the heap; the constructor runs during subclass construction.</li>
+          <li>Its metadata (fields, method bodies for concrete methods, abstract signatures) → <span style="color:var(--meta)">Metaspace</span>, one shared blob.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Interface — storage view</h3>
+        <ul class="tight">
+          <li>Fields are implicitly <code>public static final</code> → <b>one shared copy</b> (constant pool / heap), never per-instance.</li>
+          <li>No instance state ever; <code>default</code>/<code>static</code> method bytecode → <span style="color:var(--meta)">Metaspace</span>.</li>
+          <li>Implemented by a class → that class's objects carry the state; the interface itself is metadata only.</li>
+        </ul>
+      </div>
+    </div>
+    <p class="muted" style="margin-top:6px"><span class="run">→ JvmMemoryModelDemo.java · StackVsHeap.java · MetaspaceVsPermGen.java</span></p>
+  </section>
+
+  <!-- ===================== E · HOW GC WORKS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>How garbage collection actually works</h2><span class="tag">Low level</span></div>
+    <div class="grid g3">
+      <div class="card">
+        <div class="kicker">Step 1 — who is alive?</div>
+        <h3>GC Roots &amp; reachability</h3>
+        <p class="muted">GC starts from <b>roots</b> and marks everything reachable. Roots:</p>
+        <ul class="tight">
+          <li>Local vars &amp; params on thread stacks</li>
+          <li>Active threads</li>
+          <li><code>static</code> fields of loaded classes</li>
+          <li>JNI references</li>
+          <li>Synchronization monitors (lock objects)</li>
+        </ul>
+        <p class="muted">Not reachable from any root = garbage. <b>A memory leak = an object unintentionally still reachable.</b></p>
+      </div>
+      <div class="card">
+        <div class="kicker">Step 2 — the algorithm</div>
+        <h3>Mark → Sweep → Compact</h3>
+        <ul class="tight">
+          <li><b>Mark</b> — walk object graph from roots, flag live objects</li>
+          <li><b>Sweep</b> — reclaim memory of unmarked objects</li>
+          <li><b>Compact</b> — slide survivors together to kill fragmentation</li>
+        </ul>
+        <p class="muted"><b>Young Gen uses mark-<i>copy</i></b> (copy survivors Eden→Survivor→Old): cheap when most objects are dead. Old Gen uses mark-sweep-compact.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Step 3 — minor vs major</div>
+        <h3>Minor vs Major / Full GC</h3>
+        <table>
+          <tbody>
+            <tr><td><b>Minor</b></td><td>Young only · frequent · short STW</td></tr>
+            <tr><td><b>Major</b></td><td>Old Gen collection</td></tr>
+            <tr><td><b>Full</b></td><td>whole heap + Metaspace · <span style="color:var(--warn)">avoid!</span></td></tr>
+          </tbody>
+        </table>
+        <p class="muted">All GCs pause app threads at a <b>safepoint</b> (stop-the-world). Modern collectors shrink STW to sub-millisecond. <span class="run">→ GarbageCollectionDemo.java · GenerationMemory.java</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== F · COLLECTORS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Choosing a collector</h2><span class="tag">Tuning</span></div>
+    <div class="card">
+      <table>
+        <thead><tr><th>Collector</th><th>Best for</th><th>Pause profile</th><th>Model</th><th>Enable</th></tr></thead>
+        <tbody>
+          <tr><td><b>Serial</b></td><td>tiny heaps, single core, containers</td><td>STW, single-threaded</td><td>generational</td><td><code>-XX:+UseSerialGC</code></td></tr>
+          <tr><td><b>Parallel</b></td><td>batch / throughput jobs</td><td>STW, multi-threaded (longest pauses)</td><td>generational</td><td><code>-XX:+UseParallelGC</code></td></tr>
+          <tr><td><b>G1</b> <span class="pill">default</span></td><td>balanced latency+throughput (most apps)</td><td>mostly concurrent, region-based, pause target</td><td>region (not contiguous gens)</td><td><code>-XX:+UseG1GC</code></td></tr>
+          <tr><td><b>ZGC</b></td><td>huge heaps, ultra-low latency</td><td>&lt;1 ms, concurrent, scales to TBs</td><td>region, colored pointers</td><td><code>-XX:+UseZGC</code></td></tr>
+          <tr><td><b>Shenandoah</b></td><td>low pause, moderate heaps</td><td>&lt;10 ms, concurrent compaction</td><td>region, Brooks pointers</td><td><code>-XX:+UseShenandoahGC</code></td></tr>
+        </tbody>
+      </table>
+      <div class="callout tip"><b>Tuning order:</b> ① measure first (<code>-Xlog:gc*</code>, GCEasy/JMC) → ② right-size heap (<code>-Xms = -Xmx</code>, ~3–4× live set) → ③ pick collector → ④ tune (<code>-XX:MaxGCPauseMillis</code>) → ⑤ reduce allocation rate. <b>Never tune blindly.</b> <span class="run">→ GCTuningDemo.java</span></div>
+    </div>
+  </section>
+
+  <!-- ===================== G · ESCAPE ANALYSIS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Objects that never touch the heap — Escape Analysis</h2><span class="tag">JIT optimization</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <h3>Does the object escape?</h3>
+        <table>
+          <tbody>
+            <tr><td><b>NoEscape</b></td><td>used only in the method → optimizable</td></tr>
+            <tr><td><b>ArgEscape</b></td><td>passed as arg, but stays in the thread</td></tr>
+            <tr><td><b>GlobalEscape</b></td><td>stored in a field / returned / shared → must go on heap</td></tr>
+          </tbody>
+        </table>
+        <p class="muted">The JIT (C2) analyzes escape scope at compile time.</p>
+      </div>
+      <div class="card">
+        <h3>What the JIT does with a non-escaping object</h3>
+        <ul class="tight">
+          <li><b>Scalar replacement</b> — decompose object into raw fields on the stack; <i>no heap allocation, no object header</i></li>
+          <li><b>Stack allocation</b> — freed on method return, zero GC pressure</li>
+          <li><b>Lock elision</b> — <code>synchronized</code> on a thread-local object is removed entirely</li>
+        </ul>
+        <div class="callout tip">This is why a hot loop allocating throwaway objects can run with <b>zero GC</b>. <span class="run">→ EscapeAnalysisDemo.java</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== H · STRING MEMORY ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>String memory — intern vs G1 dedup</h2><span class="tag">Gotcha</span></div>
+    <div class="card">
+      <table>
+        <thead><tr><th></th><th><code>String.intern()</code></th><th>G1 String Deduplication</th></tr></thead>
+        <tbody>
+          <tr><td>Shares</td><td>the String <b>object reference</b></td><td>the internal <b>char[]/byte[]</b> only</td></tr>
+          <tr><td>When</td><td>explicit call by developer</td><td>automatically, during GC</td></tr>
+          <tr><td>Scope</td><td>String pool (heap)</td><td>Old-gen surviving Strings</td></tr>
+          <tr><td>Works with</td><td>any GC</td><td>G1 only (<code>-XX:+UseStringDeduplication</code>)</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">Strings can be 25–50% of a heap. Dedup shares backing arrays without merging String identities. <span class="run">→ StringDeduplication.java</span></p>
+    </div>
+  </section>
+
+  <!-- ===================== I · DIAGNOSTICS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>When it breaks — OOM diagnostics cheat-sheet</h2><span class="tag">Companion: canvas #18</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <h3>Read the OOM message first</h3>
+        <table>
+          <tbody>
+            <tr><td><code>Java heap space</code></td><td>object accumulation / leak</td></tr>
+            <tr><td><code>Metaspace</code></td><td>too many classes loaded</td></tr>
+            <tr><td><code>GC overhead limit</code></td><td>&gt;98% time in GC, &lt;2% reclaimed</td></tr>
+            <tr><td><code>unable to create native thread</code></td><td>OS thread limit</td></tr>
+            <tr><td><code>Direct buffer memory</code></td><td>NIO direct buffers exhausted</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h3>Capture → analyze → fix</h3>
+        <ul class="tight">
+          <li>Capture: <code>-XX:+HeapDumpOnOutOfMemoryError</code> · <code>jmap -dump</code> · <code>jcmd &lt;pid&gt; GC.heap_dump</code></li>
+          <li>Analyze: Eclipse <b>MAT</b> (Leak Suspects, Dominator Tree), VisualVM, JFR+JMC</li>
+          <li>Leak signal: <b>sawtooth with a rising baseline</b>; diff two heap dumps → class with growing instance count</li>
+          <li>Usual suspects: unbounded caches, un-removed listeners, <code>ThreadLocal</code> not cleared, static collections</li>
+        </ul>
+        <span class="run">→ DiagnoseOOM.java · MemoryLeakPatterns.java</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== J · RUN THE REPO ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>Run it — repo file map</h2><span class="tag">interview.level6_jvm_internals</span></div>
+    <div class="card">
+      <p class="muted mono">mvn compile &nbsp;·&nbsp; java --enable-preview -cp target/classes interview.level6_jvm_internals.&lt;pkg&gt;.&lt;Class&gt;</p>
+      <table>
+        <thead><tr><th>Concept (canvas §)</th><th>Class</th><th>Package</th></tr></thead>
+        <tbody>
+          <tr><td>Memory areas (B)</td><td>JvmMemoryModelDemo</td><td><code>memory_model</code></td></tr>
+          <tr><td>Stack vs Heap / storage (C, D)</td><td>StackVsHeap</td><td><code>memory_model</code></td></tr>
+          <tr><td>Metaspace vs PermGen (B, D)</td><td>MetaspaceVsPermGen</td><td><code>memory_model</code></td></tr>
+          <tr><td>Generations &amp; promotion (A, E)</td><td>GenerationMemory</td><td><code>gc</code></td></tr>
+          <tr><td>GC roots, mark-sweep (E)</td><td>GarbageCollectionDemo</td><td><code>gc</code></td></tr>
+          <tr><td>Collector tuning (F)</td><td>GCTuningDemo</td><td><code>gc</code></td></tr>
+          <tr><td>String dedup (H)</td><td>StringDeduplication</td><td><code>gc</code></td></tr>
+          <tr><td>Escape analysis (G)</td><td>EscapeAnalysisDemo</td><td><code>jit</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===================== K · GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">K</span><h2>Rapid-fire gotchas</h2><span class="tag">Say these out loud</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <ul class="tight">
+          <li><b>No manual free.</b> Reachability from GC roots decides collection — not scope, not <code>= null</code> (though nulling a long-lived ref can help).</li>
+          <li><b><code>finalize()</code> is dead</b> (deprecated for removal). Use <code>try-with-resources</code> / <code>Cleaner</code>.</li>
+          <li><b><code>System.gc()</code> is a <i>hint</i></b>, not a command — and usually a code smell.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <ul class="tight">
+          <li><b>Minor GC is still stop-the-world</b> — just short. "Concurrent" collectors (G1/ZGC) overlap most work with app threads, not all.</li>
+          <li><b>Full GC = tuning failure signal</b>, especially frequent ones.</li>
+          <li><b>Large objects</b> can skip Young Gen and go straight to Old (<code>-XX:PretenureSizeThreshold</code>).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <b>JVM Memory &amp; Garbage Collection</b> — Canvas #17 · Level 6 (JVM Internals) ·
+    Source: <code>src/main/java/interview/level6_jvm_internals/{memory_model,gc,jit}</code> ·
+    Companion: Canvas #18 <i>Class Loading, JIT &amp; Diagnostics</i> ·
+    Java Interview Prep repo.
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Concurrency Patterns &amp; Pitfalls — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Concurrency Patterns &amp; Pitfalls</h1>
+    <div class="sub">Hand work off through a <code>BlockingQueue</code> instead of hand-rolling <code>wait/notify</code>; recognise the four <b>Coffman conditions</b> that make a deadlock, and tell <b>deadlock</b> (blocked) apart from <b>livelock</b> (busy but stuck) and <b>starvation</b> (never scheduled).</div>
+    <div class="badges">
+      <span class="badge lvl">Level 3 · Concurrency</span>
+      <span class="badge">Senior</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">3 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Producer-Consumer (BlockingQueue)</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Deadlock &amp; Coffman conditions</span>
+      <span><i class="dot" style="background:var(--old)"></i> wait/notify vs Lock/Condition</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Livelock &amp; starvation</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Detection &amp; prevention</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Data / control flow</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — decouple with a queue, share with a lock</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">Producer</div><small>generates data, calls <code>put()</code></small></div>
+      <div class="step surv"><div class="box">put() blocks if full</div><small><b>back-pressure</b> slows the producer</small></div>
+      <div class="step old"><div class="box">BlockingQueue</div><small>thread-safe buffer decouples the two sides</small></div>
+      <div class="step surv"><div class="box">take() blocks if empty</div><small>no busy-waiting, no CPU spin</small></div>
+      <div class="step dead"><div class="box">Consumer</div><small>processes data; poison pill = stop</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> Prefer a <code>BlockingQueue</code> for producer-consumer (it hides all the wait/notify + locking); reach for explicit <code>Lock</code>/<code>Condition</code> only when you need <b>multiple wait sets</b> or fairness — and whenever you hold two locks, you risk <b>deadlock</b>, so acquire them in a consistent order. <span class="run">→ ProducerConsumerPattern.java</span></div>
+  </section>
+
+  <!-- ===================== B · PRODUCER-CONSUMER ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Producer-Consumer with <code>BlockingQueue</code></h2><span class="tag">ProducerConsumerPattern.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// Bounded buffer → back-pressure when full</span>
+<span class="ty">BlockingQueue</span>&lt;<span class="ty">String</span>&gt; q = <span class="kw">new</span> <span class="ty">ArrayBlockingQueue</span>&lt;&gt;(<span class="kw">5</span>);
+
+<span class="cm">// Producer</span>
+<span class="kw">for</span> (<span class="ty">String</span> task : tasks) {
+    q.put(task);              <span class="cm">// blocks if FULL (back-pressure)</span>
+}
+q.put(POISON_PILL);          <span class="cm">// sentinel: "no more data"</span>
+
+<span class="cm">// Consumer</span>
+<span class="kw">while</span> (<span class="kw">true</span>) {
+    <span class="ty">String</span> task = q.take();  <span class="cm">// blocks if EMPTY (no spin)</span>
+    <span class="kw">if</span> (POISON_PILL.equals(task)) <span class="kw">break</span>;
+    process(task);
+}</pre>
+        <div class="callout"><b>Poison-pill rules:</b> it must be <b>distinguishable</b> from real data, sent <b>after</b> all real data, and each consumer must receive <b>exactly one</b>. With N consumers, the producer side sends N pills.</div>
+      </div>
+      <div class="card">
+        <div class="kicker">eden · the mental model</div>
+        <h3>Why a queue and not wait/notify?</h3>
+        <p><code>BlockingQueue</code> encapsulates <b>all</b> synchronization — waiting, signalling, locking. You never touch spurious-wakeup loops or lock ordering yourself.</p>
+        <ul class="tight">
+          <li><code>put()</code> blocks when full → automatic <b>back-pressure</b>.</li>
+          <li><code>take()</code> blocks when empty → <b>no busy-waiting</b>.</li>
+          <li>Thread-safe with <b>no explicit locking</b> in your code.</li>
+          <li>Higher-level, more readable, far less error-prone.</li>
+        </ul>
+        <p class="muted">Q: "What is back-pressure?" → When the queue is full, <code>put()</code> blocks the producer, automatically slowing production so a slow consumer can catch up — preventing OOM / overflow.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== C · BLOCKINGQUEUE TYPES ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Which <code>BlockingQueue</code>? Pick by shape of the load</h2><span class="tag">Comparison</span></div>
+    <table>
+      <thead><tr><th>Implementation</th><th>Capacity</th><th>Locks</th><th>Best for</th></tr></thead>
+      <tbody>
+        <tr><td><code>ArrayBlockingQueue</code></td><td>Fixed (array-backed)</td><td><b>Single</b> lock for put &amp; take</td><td>Known, fixed buffer size; simplest</td></tr>
+        <tr><td><code>LinkedBlockingQueue</code></td><td>Optionally bounded (default <code>MAX_VALUE</code>)</td><td><b>Separate</b> put/take locks → higher throughput</td><td>Variable load; multi producer/consumer</td></tr>
+        <tr><td><code>PriorityBlockingQueue</code></td><td>Unbounded</td><td>Single lock</td><td>Task scheduling by priority</td></tr>
+        <tr><td><code>SynchronousQueue</code></td><td>Zero — direct hand-off</td><td>—</td><td>Each <code>put()</code> waits for a <code>take()</code>; used by <code>newCachedThreadPool()</code></td></tr>
+        <tr><td><code>DelayQueue</code></td><td>Unbounded</td><td>Single lock</td><td>Elements available only after a delay; scheduled work</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="callout tip"><b>Q: Array vs Linked BlockingQueue?</b> Array = one lock for both ends (simpler, lower throughput), always bounded. Linked = separate put/take locks (higher throughput, more memory for nodes) and can be <b>unbounded</b>.</div>
+      <div class="callout"><b>Trap:</b> an <b>unbounded</b> <code>LinkedBlockingQueue</code> loses back-pressure — if the consumer is slow, the queue grows without limit and you get <code>OutOfMemoryError</code>. Bound it.</div>
+    </div>
+  </section>
+
+  <!-- ===================== D · WAIT/NOTIFY vs LOCK/CONDITION ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Q18 · <code>wait/notify</code> vs <code>Lock/Condition</code></h2><span class="tag">WaitNotifyVsLockCondition.java</span></div>
+    <div class="grid g2">
+      <div>
+        <table>
+          <thead><tr><th>Feature</th><th><code>wait/notify</code></th><th><code>Lock/Condition</code></th></tr></thead>
+          <tbody>
+            <tr><td>Lock type</td><td>Intrinsic (<code>synchronized</code>)</td><td>Explicit (<code>ReentrantLock</code>)</td></tr>
+            <tr><td>Wait sets</td><td><b>One</b> per object</td><td><b>Many</b> Conditions per lock</td></tr>
+            <tr><td>Fairness</td><td>No control</td><td>Configurable (fair lock)</td></tr>
+            <tr><td>Interruptible</td><td>Yes</td><td>Yes + <code>tryLock</code> timeout</td></tr>
+            <tr><td>Must hold lock</td><td>Yes (in <code>synchronized</code>)</td><td>Yes (<code>lock.lock()</code>)</td></tr>
+            <tr><td>Spurious wakeups</td><td>Guard with <code>while</code></td><td>Guard with <code>while</code></td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>Both</b> need a <code>while</code> loop, not <code>if</code>, around the wait — to survive <b>spurious wakeups</b> and re-check the condition after being woken.</div>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// Two conditions on ONE lock — targeted signalling</span>
+<span class="ty">ReentrantLock</span> lock = <span class="kw">new</span> <span class="ty">ReentrantLock</span>();
+<span class="ty">Condition</span> notFull  = lock.newCondition();
+<span class="ty">Condition</span> notEmpty = lock.newCondition();
+
+<span class="kw">void</span> produce(<span class="kw">int</span> x) <span class="kw">throws</span> <span class="ty">InterruptedException</span> {
+    lock.lock();
+    <span class="kw">try</span> {
+        <span class="kw">while</span> (queue.size() == capacity)
+            notFull.await();   <span class="cm">// only producers park here</span>
+        queue.add(x);
+        notEmpty.signal();     <span class="cm">// wake ONE consumer, not all</span>
+    } <span class="kw">finally</span> { lock.unlock(); }
+}</pre>
+        <div class="callout tip"><b>Key win:</b> <code>notifyAll()</code> wakes <b>every</b> waiting thread (producers <i>and</i> consumers — wasteful). Separate <code>Condition</code>s + <code>signal()</code> wake only the <b>right kind</b> of thread. Note <code>await()</code>/<code>unlock()</code> must live in <code>try/finally</code>.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== E · DEADLOCK & COFFMAN ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Deadlock — the four Coffman conditions</h2><span class="tag">DeadlockDemo.java</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// Opposite lock order → circular wait → DEADLOCK</span>
+<span class="cm">// T1</span>
+<span class="kw">synchronized</span> (lockA) {          <span class="cm">// holds A</span>
+    <span class="ty">Thread</span>.sleep(<span class="kw">100</span>);
+    <span class="kw">synchronized</span> (lockB) { ... }  <span class="cm">// waits for B (held by T2)</span>
+}
+<span class="cm">// T2</span>
+<span class="kw">synchronized</span> (lockB) {          <span class="cm">// holds B</span>
+    <span class="ty">Thread</span>.sleep(<span class="kw">100</span>);
+    <span class="kw">synchronized</span> (lockA) { ... }  <span class="cm">// waits for A (held by T1)</span>
+}
+<span class="cm">// Cycle:  T1 → B → T2 → A → T1   (both blocked forever)</span></pre>
+        <div class="callout"><b>Gotcha:</b> <code>interrupt()</code> does <b>not</b> break a <code>synchronized</code> deadlock — a thread blocked <i>entering</i> a monitor is not interruptible. Only waiting/sleeping is. Use <code>ReentrantLock.lockInterruptibly()</code> for interruptible locking.</div>
+      </div>
+      <div class="memmap">
+        <div class="region" style="border-color:#7a6a2f;background:rgba(251,191,36,.05)">
+          <span class="rlabel">4 Coffman conditions <span class="sharetag">ALL must hold</span></span>
+          <div class="row">
+            <div class="zone surv"><b>1 · Mutual Exclusion</b><br><small>resource held exclusively by one thread</small></div>
+            <div class="zone surv"><b>2 · Hold &amp; Wait</b><br><small>holds one resource while waiting for another</small></div>
+          </div>
+          <div class="row">
+            <div class="zone surv"><b>3 · No Preemption</b><br><small>resources can't be forcibly taken away</small></div>
+            <div class="zone surv"><b>4 · Circular Wait</b><br><small>A waits for B, B waits for A — a cycle</small></div>
+          </div>
+        </div>
+        <div class="callout tip"><b>Break ANY one and no deadlock can form.</b> Most practical: break <b>circular wait</b> via consistent lock ordering, or break <b>hold-and-wait</b> via <code>tryLock</code> with timeout.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== F · DETECTION & PREVENTION ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Detecting &amp; preventing deadlock</h2><span class="tag">Detection · Prevention</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">stack · detection</div>
+        <h3>How do you find a deadlock?</h3>
+        <ul class="tight">
+          <li><code>jstack &lt;pid&gt;</code> → prints <b>"Found one Java-level deadlock"</b> with the cycle.</li>
+          <li><code>kill -3 &lt;pid&gt;</code> → thread dump to stdout (Unix).</li>
+          <li><code>ThreadMXBean.findDeadlockedThreads()</code> → programmatic, returns thread ids (or <code>null</code>).</li>
+          <li>JConsole / VisualVM → GUI "Detect Deadlock" button.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">stack · prevention</div>
+        <h3>How do you prevent it?</h3>
+        <ul class="tight">
+          <li><b>Lock ordering</b> — global consistent order breaks circular wait.</li>
+          <li><b>tryLock(timeout)</b> — fail fast, breaks hold-and-wait.</li>
+          <li><b>Single lock</b> — one lock for shared state if possible.</li>
+          <li><b>Lock-free</b> — CAS / atomics (<code>AtomicInteger</code>).</li>
+          <li><b>Minimize scope</b> &amp; avoid nested locks.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div>
+        <pre class="code"><span class="cm">// Prevention 1: consistent lock ordering</span>
+<span class="cm">// BOTH threads take lockA before lockB → no cycle</span>
+<span class="kw">synchronized</span> (lockA) {
+    <span class="kw">synchronized</span> (lockB) { ... }  <span class="cm">// safe</span>
+}</pre>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// Prevention 2: tryLock with timeout + back-off</span>
+<span class="kw">if</span> (lock1.tryLock(<span class="kw">1</span>, <span class="ty">TimeUnit</span>.SECONDS)) {
+  <span class="kw">try</span> {
+    <span class="kw">if</span> (lock2.tryLock(<span class="kw">1</span>, <span class="ty">TimeUnit</span>.SECONDS)) {
+      <span class="kw">try</span> { ... } <span class="kw">finally</span> { lock2.unlock(); }
+    } <span class="kw">else</span> { <span class="cm">/* back off, retry */</span> }
+  } <span class="kw">finally</span> { lock1.unlock(); }
+}</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== G · DEADLOCK vs LIVELOCK vs STARVATION ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Deadlock vs Livelock vs Starvation</h2><span class="tag">Q · the classic trio</span></div>
+    <div class="grid g3">
+      <div class="card">
+        <div class="kicker">meta · hard stop</div>
+        <h3>Deadlock</h3>
+        <p>Threads are <b>BLOCKED</b> forever, each waiting on a resource the other holds.</p>
+        <p class="muted">No progress, no CPU used. A hard stop. Fix: break a Coffman condition.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">meta · busy but stuck</div>
+        <h3>Livelock</h3>
+        <p>Threads are <b>NOT blocked</b> but make no progress — they keep reacting to each other.</p>
+        <p class="muted">Two people in a hallway both stepping the same way. Wastes CPU. Fix: <b>random back-off</b> to break symmetry.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">meta · unfair</div>
+        <h3>Starvation</h3>
+        <p>A thread <b>CAN</b> run but never gets the chance — others always win the lock / CPU.</p>
+        <p class="muted">Caused by unfair locks, thread priorities, long <code>synchronized</code> blocks. Fix: <b>fair lock</b> <code>new ReentrantLock(true)</code>.</p>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="callout"><b>Livelock in code:</b> both threads grab one lock, fail <code>tryLock()</code> on the second, "politely" release and retry — in lock-step, forever. Adding <code>Thread.sleep(random(10,100))</code> before retry breaks the symmetry.</div>
+      <div class="callout tip"><b>Fair vs unfair lock:</b> unfair (default) lets a thread that just released re-acquire immediately (higher throughput, risk of starvation). Fair = FIFO order (no starvation, ~10–20% throughput cost). Don't rely on thread <b>priorities</b> for fairness.</div>
+    </div>
+  </section>
+
+  <!-- ===================== H · RUN IT ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Run it — repo file map</h2><span class="tag">interview.level3_multithreading.patterns</span></div>
+    <div class="run" style="margin-bottom:10px">mvn compile&nbsp;&nbsp;·&nbsp;&nbsp;java --enable-preview -cp target/classes interview.level3_multithreading.patterns.&lt;Class&gt;</div>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>Producer-Consumer · BlockingQueue · poison pill · back-pressure · multi P/C</td><td><code>ProducerConsumerPattern</code></td><td><code>interview.level3_multithreading.patterns</code></td></tr>
+        <tr><td>wait/notify vs Lock/Condition · notFull/notEmpty · signal vs notifyAll</td><td><code>WaitNotifyVsLockCondition</code></td><td><code>interview.level3_multithreading.patterns</code></td></tr>
+        <tr><td>Deadlock · Coffman · lock ordering · tryLock · livelock · starvation · ThreadMXBean</td><td><code>DeadlockDemo</code></td><td><code>interview.level3_multithreading.patterns</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== I · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Rapid-fire gotchas</h2><span class="tag">Last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Queues &amp; signalling</div>
+        <h3>Producer-Consumer traps</h3>
+        <ul class="tight">
+          <li>Always guard <code>wait()</code>/<code>await()</code> with a <b><code>while</code></b> loop — spurious wakeups are real.</li>
+          <li>Send <b>one poison pill per consumer</b>, after all real data.</li>
+          <li>Unbounded <code>LinkedBlockingQueue</code> kills back-pressure → OOM.</li>
+          <li><code>notifyAll()</code> wakes everyone; prefer targeted <code>Condition.signal()</code>.</li>
+          <li><code>lock.unlock()</code> belongs in <code>finally</code>; intrinsic locks release automatically.</li>
+          <li><code>SynchronousQueue</code> has zero capacity — every put waits for a take.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Locks &amp; liveness</div>
+        <h3>Deadlock / livelock / starvation</h3>
+        <ul class="tight">
+          <li>All <b>4 Coffman conditions</b> must hold; break any one to prevent deadlock.</li>
+          <li>Order is <b>core rule</b>: acquire multiple locks in one global order.</li>
+          <li><code>interrupt()</code> can't unstick a <code>synchronized</code> deadlock — use <code>lockInterruptibly()</code>.</li>
+          <li>Livelock = alive but no progress; fix with <b>randomized back-off</b>.</li>
+          <li>Starvation → use a <b>fair</b> <code>ReentrantLock(true)</code>; don't trust priorities.</li>
+          <li><code>ThreadMXBean.findDeadlockedThreads()</code> returns <code>null</code> when clean.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #13 · Level 3 · Concurrency (Senior) · Topic: Concurrency Patterns &amp; Pitfalls<br>
+    Source: <code>src/main/java/interview/level3_multithreading/patterns/</code>
+  </footer>
+
+</div>
+</body>
+</html>

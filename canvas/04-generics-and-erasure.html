@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Generics &amp; Type Erasure — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Generics &amp; Type Erasure</h1>
+    <div class="sub">Compile-time type safety that vanishes at runtime — bounds, wildcards, PECS, and why generics are invariant while arrays are covariant.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 1 · Core Java</span>
+      <span class="badge">Mid-Level</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">2 source files</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Type erasure / runtime</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> Bounded type params</span>
+      <span><i class="dot" style="background:var(--old)"></i> Wildcards / PECS</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Generic methods / tokens</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Variance</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Compiler process</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — generics live and die at compile time</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">You write <code>List&lt;String&gt;</code></div><small>type parameter <b>declared</b> in source</small></div>
+      <div class="step surv"><div class="box">Compiler type-checks</div><small>rejects <code>list.add(42)</code> — safety enforced here</small></div>
+      <div class="step old"><div class="box">Erasure</div><small><code>&lt;T&gt;</code> → bound (or <code>Object</code>); casts inserted</small></div>
+      <div class="step dead"><div class="box">Bytecode = raw <code>List</code></div><small>runtime knows nothing of <code>String</code></small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> Generics are a <b>compile-time-only</b> contract — the compiler proves your types line up and then <b>erases</b> them (replacing each parameter with its bound, or <code>Object</code> if unbounded, and inserting synthetic casts), so at runtime <code>List&lt;String&gt;</code> and <code>List&lt;Integer&gt;</code> are the exact same class <code>java.util.ArrayList</code>. Erasure exists for <b>backward compatibility</b> with pre-Java-5 non-generic code.</div>
+  </section>
+
+  <!-- ===================== B · TYPE ERASURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Type erasure — what the compiler throws away</h2><span class="tag">GenericsDeepDive</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q&amp;A · from source header</div>
+        <h3>What is type erasure?</h3>
+        <p class="muted">The compiler removes all generic type info after checking. Each parameter is replaced by its <b>first bound</b>, or <code>Object</code> if unbounded. So <code>List&lt;String&gt;</code> and <code>List&lt;Integer&gt;</code> are both just <code>List</code> at runtime — done for backward compatibility with pre-generics code.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">Proof from the repo</div>
+        <h3><code>typeErasureDemo()</code></h3>
+        <p class="muted"><code>strings.getClass() == ints.getClass()</code> prints <b>true</b>. Two lists parameterised differently share one runtime <code>Class</code> object — the parameter is gone.</p>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// GenericsDeepDive.typeErasureDemo() — the runtime forgets everything</span>
+<span class="ty">List</span>&lt;<span class="ty">String</span>&gt;  strings = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;&gt;();
+<span class="ty">List</span>&lt;<span class="ty">Integer</span>&gt; ints    = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;&gt;();
+
+System.out.println(strings.getClass());              <span class="cm">// class java.util.ArrayList</span>
+System.out.println(ints.getClass());                 <span class="cm">// class java.util.ArrayList</span>
+System.out.println(strings.getClass() == ints.getClass()); <span class="cm">// true  ← erased!</span></pre>
+    <div class="callout"><b>Consequences you must recite:</b> no <code>new T[]</code>, no <code>new T()</code>, no <code>T.class</code>, no <code>instanceof List&lt;String&gt;</code>, no two overloads differing only by <code>&lt;X&gt;</code> vs <code>&lt;Y&gt;</code> (same erased signature), and no generics over primitives (<code>List&lt;int&gt;</code> is illegal — use <code>Integer</code>).</div>
+  </section>
+
+  <!-- ===================== C · WHY NO new T[] ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Why <code>new T[]</code> is forbidden — and the workaround</h2><span class="tag">GenericsDeepDive</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q&amp;A · from source header</div>
+        <h3>Why can't you write <code>new T[]</code>?</h3>
+        <p class="muted">At runtime <code>T</code> is erased to <code>Object</code>, so <code>new T[size]</code> would silently create an <code>Object[]</code>. Arrays are <b>reified</b> (they store their element type and check it at runtime), so this mismatch could break type safety — the compiler bans it outright.</p>
+        <p class="muted">Fix: pass a <b>type token</b> <code>Class&lt;T&gt;</code> and reflect.</p>
+      </div>
+      <div class="card" style="border-color:var(--meta)">
+        <div class="kicker">Repo pattern · <code>createArray</code></div>
+        <h3><code>Array.newInstance(clazz, size)</code></h3>
+        <p class="muted">Reflection lets you build an array whose <b>real</b> element type is known at runtime — the <code>Class&lt;T&gt;</code> token smuggles the type past erasure.</p>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// GenericsDeepDive.createArray — the type-token workaround</span>
+<span class="kw">static</span> &lt;<span class="ty">T</span>&gt; <span class="ty">T</span>[] createArray(<span class="ty">Class</span>&lt;<span class="ty">T</span>&gt; clazz, <span class="kw">int</span> size) {
+    <span class="cm">// return new T[size];   // COMPILE ERROR — generic array creation</span>
+    <span class="kw">return</span> (<span class="ty">T</span>[]) java.lang.reflect.<span class="ty">Array</span>.newInstance(clazz, size);
+}
+<span class="ty">String</span>[] a = createArray(<span class="ty">String</span>.<span class="kw">class</span>, <span class="st">3</span>);  <span class="cm">// real String[] at runtime</span></pre>
+  </section>
+
+  <!-- ===================== D · BOUNDED TYPE PARAMETERS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>Bounded &amp; multiple bounds — constraining <code>&lt;T&gt;</code></h2><span class="tag">GenericMethodsAndBounds</span></div>
+    <div class="grid g3">
+      <div class="card" style="border-color:var(--survivor)">
+        <div class="kicker">Single bound</div>
+        <h3><code>&lt;T extends Comparable&lt;T&gt;&gt;</code></h3>
+        <p class="muted">T must be comparable to itself. <code>findMax</code> can call <code>item.compareTo(max)</code> — the bound gives the compiler the API.</p>
+      </div>
+      <div class="card" style="border-color:var(--survivor)">
+        <div class="kicker">Multiple bounds</div>
+        <h3><code>&lt;T extends Number &amp; Comparable&lt;T&gt;&gt;</code></h3>
+        <p class="muted"><code>&amp;</code>-join. <b>Class bound first</b> (at most one), interfaces after. <code>findMin</code> needs both <code>doubleValue()</code>-style numeric-ness and ordering.</p>
+      </div>
+      <div class="card" style="border-color:var(--survivor)">
+        <div class="kicker">Recursive bound</div>
+        <h3><code>&lt;T extends Comparable&lt;T&gt;&gt;</code></h3>
+        <p class="muted">The parameter refers to itself. This is exactly how <code>Enum&lt;E extends Enum&lt;E&gt;&gt;</code> is defined. Used by repo's <code>SortableBox&lt;T&gt;</code>.</p>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// GenericMethodsAndBounds — multiple bounds: T is a Number AND self-Comparable</span>
+<span class="kw">public static</span> &lt;<span class="ty">T</span> <span class="kw">extends</span> <span class="ty">Number</span> &amp; <span class="ty">Comparable</span>&lt;<span class="ty">T</span>&gt;&gt; <span class="ty">T</span> findMin(<span class="ty">List</span>&lt;<span class="ty">T</span>&gt; list) {
+    <span class="ty">T</span> min = list.get(<span class="st">0</span>);
+    <span class="kw">for</span> (<span class="ty">T</span> item : list)
+        <span class="kw">if</span> (item.compareTo(min) &lt; <span class="st">0</span>) min = item;  <span class="cm">// compareTo from the bound</span>
+    <span class="kw">return</span> min;                                    <span class="cm">// erases to Number (first bound)</span>
+}</pre>
+    <div class="callout tip"><b>Erasure note:</b> a bounded <code>&lt;T extends Number&gt;</code> erases to its <b>first bound</b> <code>Number</code> (not <code>Object</code>). That is why bounds can also be a micro-optimisation for the erased signature.</div>
+  </section>
+
+  <!-- ===================== E · WILDCARDS & PECS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Wildcards &amp; PECS — Producer <code>extends</code>, Consumer <code>super</code></h2><span class="tag">both files</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:var(--old)">
+        <span class="rlabel">The PECS mnemonic</span>
+        <div class="row">
+          <div class="zone old"><b>Producer → <code>? extends T</code></b><br><small>You only <b>READ</b>. It <b>produces</b> T values. You can pull out T, but <b>cannot add</b> (except <code>null</code>) — the exact subtype is unknown.</small></div>
+          <div class="zone old"><b>Consumer → <code>? super T</code></b><br><small>You only <b>WRITE</b>. It <b>consumes</b> T values. You can add T, but reads come back as <code>Object</code>.</small></div>
+        </div>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// GenericsDeepDive — Producer Extends (read), Consumer Super (write)</span>
+<span class="kw">static</span> <span class="kw">double</span> sumOfList(<span class="ty">List</span>&lt;? <span class="kw">extends</span> <span class="ty">Number</span>&gt; list) {   <span class="cm">// PRODUCER: read as Number</span>
+    <span class="kw">double</span> sum = <span class="st">0</span>;
+    <span class="kw">for</span> (<span class="ty">Number</span> n : list) sum += n.doubleValue();  <span class="cm">// list.add(x) would NOT compile</span>
+    <span class="kw">return</span> sum;
+}
+<span class="kw">static</span> <span class="kw">void</span> addIntegers(<span class="ty">List</span>&lt;? <span class="kw">super</span> <span class="ty">Integer</span>&gt; list) {          <span class="cm">// CONSUMER: write Integers</span>
+    list.add(<span class="st">1</span>); list.add(<span class="st">2</span>);                        <span class="cm">// get() would return Object</span>
+}
+<span class="cm">// GenericMethodsAndBounds.copy — the canonical BOTH-at-once signature</span>
+<span class="kw">static</span> &lt;<span class="ty">T</span>&gt; <span class="kw">void</span> copy(<span class="ty">List</span>&lt;? <span class="kw">super</span> <span class="ty">T</span>&gt; dest, <span class="ty">List</span>&lt;? <span class="kw">extends</span> <span class="ty">T</span>&gt; src) { … }</pre>
+    <table>
+      <thead><tr><th>Type</th><th>Can read?</th><th>Can add?</th><th>Use when</th></tr></thead>
+      <tbody>
+        <tr><td><code>List&lt;? extends Number&gt;</code></td><td>yes → as <code>Number</code></td><td>no (only <code>null</code>)</td><td>source you consume from (producer)</td></tr>
+        <tr><td><code>List&lt;? super Integer&gt;</code></td><td>only as <code>Object</code></td><td>yes → <code>Integer</code></td><td>sink you write into (consumer)</td></tr>
+        <tr><td><code>List&lt;?&gt;</code></td><td>only as <code>Object</code></td><td>no (only <code>null</code>)</td><td>don't care about element type</td></tr>
+        <tr><td><code>List&lt;Object&gt;</code></td><td>as <code>Object</code></td><td>yes → any <code>Object</code></td><td>concrete — NOT a supertype of <code>List&lt;String&gt;</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== F · <T> vs <?> and wildcard capture ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2><code>&lt;T&gt;</code> vs <code>&lt;?&gt;</code> and wildcard capture</h2><span class="tag">Q&amp;A distilled</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Q&amp;A · from source header</div>
+        <h3>Difference between <code>&lt;T&gt;</code> and <code>&lt;?&gt;</code>?</h3>
+        <p class="muted"><code>&lt;T&gt;</code> <b>names</b> a type variable you can reference again (params, return type, body). <code>&lt;?&gt;</code> is an <b>unknown</b> type you cannot name. Use <code>&lt;T&gt;</code> when you must refer to the type; use <code>&lt;?&gt;</code> when you don't.</p>
+      </div>
+      <div class="card" style="border-color:var(--meta)">
+        <div class="kicker">Repo pattern · <code>swap</code></div>
+        <h3>Wildcard capture</h3>
+        <p class="muted">A public <code>swap(List&lt;?&gt;)</code> can't <code>set()</code> directly (unknown type). It <b>delegates</b> to a private <code>&lt;T&gt; swapHelper(List&lt;T&gt;)</code> that <b>captures</b> the wildcard into a real name <code>T</code>.</p>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// GenericsDeepDive — capture-helper idiom lets List&lt;?&gt; be mutated safely</span>
+<span class="kw">static</span> <span class="kw">void</span> swap(<span class="ty">List</span>&lt;?&gt; list, <span class="kw">int</span> i, <span class="kw">int</span> j) {
+    swapHelper(list, i, j);              <span class="cm">// wildcard captured as T here</span>
+}
+<span class="kw">private static</span> &lt;<span class="ty">T</span>&gt; <span class="kw">void</span> swapHelper(<span class="ty">List</span>&lt;<span class="ty">T</span>&gt; list, <span class="kw">int</span> i, <span class="kw">int</span> j) {
+    <span class="ty">T</span> tmp = list.get(i);
+    list.set(i, list.get(j));
+    list.set(j, tmp);                    <span class="cm">// now legal: element type has a name</span>
+}</pre>
+  </section>
+
+  <!-- ===================== G · INVARIANCE vs ARRAY COVARIANCE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>Generics are invariant · arrays are covariant</h2><span class="tag">Key gotcha</span></div>
+    <div class="grid g2">
+      <div class="card" style="border-color:var(--stack)">
+        <div class="kicker">Arrays · COVARIANT</div>
+        <h3><code>Integer[]</code> IS-A <code>Object[]</code></h3>
+        <p class="muted">Assignment compiles, but a bad store fails <b>at runtime</b> with <code>ArrayStoreException</code> — arrays carry their element type and check every write.</p>
+      </div>
+      <div class="card" style="border-color:var(--stack)">
+        <div class="kicker">Generics · INVARIANT</div>
+        <h3><code>List&lt;Integer&gt;</code> is NOT-A <code>List&lt;Object&gt;</code></h3>
+        <p class="muted">The unsafe assignment is a <b>compile error</b> — caught earlier, exactly the point of generics. Wildcards (<code>? extends</code>) reintroduce controlled variance.</p>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// ARRAY covariance — compiles, then blows up at runtime</span>
+<span class="ty">Object</span>[] arr = <span class="kw">new</span> <span class="ty">Integer</span>[<span class="st">3</span>];   <span class="cm">// legal: Integer[] is-a Object[]</span>
+arr[<span class="st">0</span>] = <span class="st">"oops"</span>;                  <span class="cm">// throws ArrayStoreException at RUNTIME</span>
+
+<span class="cm">// GENERIC invariance — the same mistake caught at COMPILE time</span>
+<span class="ty">List</span>&lt;<span class="ty">Object</span>&gt; l = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;<span class="ty">Integer</span>&gt;(); <span class="cm">// COMPILE ERROR — invariant</span>
+<span class="ty">List</span>&lt;? <span class="kw">extends</span> <span class="ty">Object</span>&gt; ok = <span class="kw">new</span> <span class="ty">ArrayList</span>&lt;<span class="ty">Integer</span>&gt;(); <span class="cm">// OK, read-only</span></pre>
+    <div class="callout"><b>Why the mismatch matters:</b> because arrays are covariant AND reified, mixing them with generics is dangerous — this is the deeper reason <code>new T[]</code> and generic-array creation are banned. Prefer <code>List&lt;T&gt;</code> over <code>T[]</code>.</div>
+  </section>
+
+  <!-- ===================== H · TYPE TOKENS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Type tokens &amp; the type-safe heterogeneous container</h2><span class="tag">GenericMethodsAndBounds</span></div>
+    <div class="grid g2">
+      <div class="card" style="border-color:var(--meta)">
+        <div class="kicker">Q&amp;A · from source header</div>
+        <h3>What is a type token?</h3>
+        <p class="muted">A <code>Class&lt;T&gt;</code> passed at runtime to preserve type info erasure destroyed. Backbone of Jackson's <code>TypeReference</code>, GSON, and DI containers. Enables <code>createInstance(Class&lt;T&gt;)</code> and safe casts via <code>type.cast(..)</code>.</p>
+      </div>
+      <div class="card" style="border-color:var(--meta)">
+        <div class="kicker">Effective Java · Bloch</div>
+        <h3><code>TypeSafeMap</code></h3>
+        <p class="muted">A <code>Map&lt;Class&lt;?&gt;, Object&gt;</code> whose keys are the value types. <code>put(String.class,"x")</code> / <code>get(String.class)</code> stay type-safe because each get does a checked <code>type.cast()</code>.</p>
+      </div>
+    </div>
+    <pre class="code"><span class="cm">// GenericMethodsAndBounds.TypeSafeMap — heterogeneous but type-safe</span>
+<span class="kw">private final</span> <span class="ty">Map</span>&lt;<span class="ty">Class</span>&lt;?&gt;, <span class="ty">Object</span>&gt; map = <span class="kw">new</span> <span class="ty">HashMap</span>&lt;&gt;();
+<span class="kw">public</span> &lt;<span class="ty">T</span>&gt; <span class="kw">void</span> put(<span class="ty">Class</span>&lt;<span class="ty">T</span>&gt; type, <span class="ty">T</span> value) {
+    map.put(type, type.cast(value));    <span class="cm">// runtime type check on the way in</span>
+}
+<span class="kw">public</span> &lt;<span class="ty">T</span>&gt; <span class="ty">T</span> get(<span class="ty">Class</span>&lt;<span class="ty">T</span>&gt; type) {
+    <span class="kw">return</span> type.cast(map.get(type));      <span class="cm">// safe cast via the token</span>
+}</pre>
+    <div class="callout tip"><b>Also here:</b> <code>createInstance(Class&lt;T&gt;)</code> uses <code>clazz.getDeclaredConstructor().newInstance()</code>, and <code>listOf(T... items)</code> shows generic varargs + type inference. The <b>diamond</b> <code>new ArrayList&lt;&gt;()</code> (Java 7+) lets the compiler infer the parameter from the target type.</div>
+  </section>
+
+  <!-- ===================== I · RUN IT — FILE MAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Run it — repo file map</h2><span class="tag">interview.level1_core.generics</span></div>
+    <div class="run">mvn compile&nbsp;&nbsp;·&nbsp;&nbsp;java --enable-preview -cp target/classes interview.level1_core.generics.&lt;Class&gt;</div>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Method / member</th></tr></thead>
+      <tbody>
+        <tr><td>Type erasure proof (same runtime class)</td><td><code>GenericsDeepDive</code></td><td><code>typeErasureDemo()</code></td></tr>
+        <tr><td>Why no <code>new T[]</code> · type token workaround</td><td><code>GenericsDeepDive</code></td><td><code>createArray(Class&lt;T&gt;,int)</code></td></tr>
+        <tr><td>Generic class · diamond operator</td><td><code>GenericsDeepDive</code></td><td><code>Pair&lt;K,V&gt;</code> · <code>diamondOperatorDemo()</code></td></tr>
+        <tr><td>Bounded param <code>&lt;T extends Comparable&lt;T&gt;&gt;</code></td><td><code>GenericsDeepDive</code></td><td><code>findMax(List&lt;T&gt;)</code></td></tr>
+        <tr><td>Generic varargs + inference</td><td><code>GenericsDeepDive</code></td><td><code>listOf(T...)</code></td></tr>
+        <tr><td>PECS — producer / consumer</td><td><code>GenericsDeepDive</code></td><td><code>sumOfList(? extends)</code> · <code>addIntegers(? super)</code></td></tr>
+        <tr><td>Wildcard capture idiom</td><td><code>GenericsDeepDive</code></td><td><code>swap</code> → <code>swapHelper</code></td></tr>
+        <tr><td>Multiple bounds <code>Number &amp; Comparable</code></td><td><code>GenericMethodsAndBounds</code></td><td><code>findMin</code> · <code>sortAndReturn</code></td></tr>
+        <tr><td>Recursive bound (Enum-style)</td><td><code>GenericMethodsAndBounds</code></td><td><code>SortableBox&lt;T&gt;</code></td></tr>
+        <tr><td>Static generic method</td><td><code>GenericMethodsAndBounds</code></td><td><code>printArray(T[])</code></td></tr>
+        <tr><td>Type token · reflective instantiation</td><td><code>GenericMethodsAndBounds</code></td><td><code>createInstance(Class&lt;T&gt;)</code></td></tr>
+        <tr><td>Type-safe heterogeneous container</td><td><code>GenericMethodsAndBounds</code></td><td><code>TypeSafeMap</code> (Bloch)</td></tr>
+        <tr><td>PECS copy (both wildcards)</td><td><code>GenericMethodsAndBounds</code></td><td><code>copy(List&lt;? super T&gt;, List&lt;? extends T&gt;)</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== J · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>Rapid-fire gotchas</h2><span class="tag">Recite these</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Erasure &amp; runtime</div>
+        <ul class="tight">
+          <li><code>List&lt;String&gt;.class</code> — illegal; only <code>List.class</code> exists.</li>
+          <li>No <code>x instanceof List&lt;String&gt;</code>; only <code>List&lt;?&gt;</code> (or raw <code>List</code>).</li>
+          <li>Can't overload on <code>foo(List&lt;String&gt;)</code> vs <code>foo(List&lt;Integer&gt;)</code> — same erased signature.</li>
+          <li>No generics over primitives — <code>List&lt;int&gt;</code> illegal, use <code>Integer</code> (Project Valhalla may change this).</li>
+          <li>Can't do <code>new T()</code>, <code>new T[]</code>, or static field of type <code>T</code>.</li>
+          <li>Unbounded <code>&lt;T&gt;</code> erases to <code>Object</code>; <code>&lt;T extends Number&gt;</code> erases to <code>Number</code>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Wildcards &amp; variance</div>
+        <ul class="tight">
+          <li>PECS: Producer <code>extends</code> (read), Consumer <code>super</code> (write).</li>
+          <li>To a <code>List&lt;? extends T&gt;</code> you can add <b>nothing but <code>null</code></b>.</li>
+          <li>From a <code>List&lt;? super T&gt;</code>, reads come back as <code>Object</code>.</li>
+          <li><code>List&lt;Object&gt;</code> is NOT a supertype of <code>List&lt;String&gt;</code> — generics are invariant.</li>
+          <li>Arrays ARE covariant + reified → risk of <code>ArrayStoreException</code>; prefer <code>List</code>.</li>
+          <li>Multiple bounds: class first (max one), then interfaces, joined by <code>&amp;</code>.</li>
+          <li>Raw types (<code>List</code>) opt out of checks and emit unchecked warnings — avoid.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #04 · Level 1 · Core Java (Mid-Level) · Generics &amp; Type Erasure ·
+    source: <code>src/main/java/interview/level1_core/generics/</code>
+    (<code>GenericsDeepDive.java</code>, <code>GenericMethodsAndBounds.java</code>)
+  </footer>
+
+</div>
+</body>
+</html>

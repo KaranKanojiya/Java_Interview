@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JVM Execution — Class Loading, JIT &amp; Diagnostics — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>JVM Execution — Class Loading, JIT &amp; Diagnostics</h1>
+    <div class="sub">From <code>.class</code> bytes to optimized native code — how the JVM loads, links, compiles, and how you diagnose it when it goes wrong.</div>
+    <div class="badges">
+      <span class="badge lvl">Level 6 · JVM Internals</span>
+      <span class="badge">Staff / Principal</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">7 source files</span>
+      <span class="badge">Companion to #17</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> Class loading</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> JIT compilation</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Escape analysis</span>
+      <span><i class="dot" style="background:var(--old)"></i> Memory leaks / OOM</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Profiling / diagnostics</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Process / workflow</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — from source to hot native code</h2><span class="tag">High level</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">.java → javac</div><small>compile once to portable <b>bytecode</b> (<code>.class</code>)</small></div>
+      <div class="step eden"><div class="box">Class loading</div><small>load → link (verify/prepare/resolve) → init <code>&lt;clinit&gt;</code></small></div>
+      <div class="step surv"><div class="box">Interpreter (L0)</div><small>runs bytecode, collects <b>profiling</b> data</small></div>
+      <div class="step surv"><div class="box">C1 (L1–3)</div><small>quick compile, keeps profiling hot paths</small></div>
+      <div class="step surv"><div class="box">C2 (L4)</div><small>aggressive native code: inline, escape analysis, unroll</small></div>
+      <div class="step dead"><div class="box">Deopt</div><small>assumption broken → fall back to interpreter, recompile</small></div>
+    </div>
+    <div class="callout tip"><b>One sentence:</b> Java compiles <i>once</i> to bytecode, then the JVM <b>adaptively</b> optimizes at runtime — interpret everything, profile what's hot, JIT-compile the hot 5% to native, and speculatively optimize (then <b>deoptimize</b> if reality disagrees). This canvas is the execution + diagnostics companion to <b>#17 JVM Memory &amp; GC</b>.</div>
+  </section>
+
+  <!-- ===================== B · CLASS LOADING LIFECYCLE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2>Class loading lifecycle — load → link → init</h2><span class="tag">ClassLoadingDemo</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">1. Loading</div><small>read <code>.class</code> bytes → create <code>java.lang.Class</code></small></div>
+      <div class="step eden"><div class="box">2a. Verify</div><small>bytecode verifier: type safety, stack depth</small></div>
+      <div class="step eden"><div class="box">2b. Prepare</div><small>static fields get <b>defaults</b> (0/null/false) — not initializers</small></div>
+      <div class="step eden"><div class="box">2c. Resolve</div><small>symbolic refs → direct refs (may be lazy)</small></div>
+      <div class="step surv"><div class="box">3. Initialize</div><small>run <code>&lt;clinit&gt;</code> + static assignments, exactly once</small></div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <div class="kicker">TRIGGERS</div>
+        <h3>What causes initialization?</h3>
+        <p><b>Active use</b> triggers <code>&lt;clinit&gt;</code>: <code>new</code>, static method call, non-constant static field access, reflection, subclass init.</p>
+        <p class="muted">A <code>static final</code> <b>compile-time constant</b> is inlined by the compiler — reading it does <i>not</i> trigger init.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">THREAD SAFETY</div>
+        <h3>&lt;clinit&gt; runs once, safely</h3>
+        <p>The JVM guarantees <code>&lt;clinit&gt;</code> executes <b>exactly once</b> and is thread-safe under a class-init lock.</p>
+        <p class="muted">This is <i>why</i> the <b>Initialization-on-demand holder</b> idiom is a correct lazy singleton with no explicit synchronization.</p>
+      </div>
+    </div>
+    <pre class="code">
+<span class="cm">// Holder idiom — lazy, thread-safe, lock-free singleton</span>
+<span class="kw">class</span> <span class="ty">Config</span> {
+    <span class="kw">private</span> <span class="ty">Config</span>() { }
+    <span class="kw">private static class</span> <span class="ty">Holder</span> {          <span class="cm">// not loaded until first use...</span>
+        <span class="kw">static final</span> <span class="ty">Config</span> INSTANCE = <span class="kw">new</span> <span class="ty">Config</span>();  <span class="cm">// runs in &lt;clinit&gt;</span>
+    }
+    <span class="kw">static</span> <span class="ty">Config</span> get() { <span class="kw">return</span> <span class="ty">Holder</span>.INSTANCE; }  <span class="cm">// triggers Holder init once</span>
+}
+</pre>
+    <div class="callout"><b>Interview trap — <code>Class.forName()</code> vs <code>ClassLoader.loadClass()</code>:</b> see the comparison table below; the difference is <i>whether <code>&lt;clinit&gt;</code> runs</i>. <span class="run">→ ClassLoadingDemo.java</span></div>
+  </section>
+
+  <!-- ===================== C · CLASS LOADER HIERARCHY ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2>Parent-delegation model &amp; custom loaders</h2><span class="tag">ClassLoadingDemo</span></div>
+    <div class="memmap">
+      <div class="region" style="border-color:#2a6f6a;background:rgba(45,212,191,.05)">
+        <span class="rlabel">ClassLoader hierarchy — a request delegates UP first <span class="sharetag">parent-first</span></span>
+        <div class="row">
+          <div class="zone eden" style="flex:1"><b>Bootstrap</b><br><small>native, loads <code>java.base</code> / core classes · appears as <code>null</code> in Java</small></div>
+          <div class="zone eden" style="flex:1"><b>Platform</b><br><small>(was "Extension" in Java 8) · platform modules outside <code>java.base</code></small></div>
+          <div class="zone surv" style="flex:1"><b>Application / System</b><br><small>your classpath (<code>-cp</code>) · <i>your app classes land here</i></small></div>
+          <div class="zone stack" style="flex:1"><b>Custom loader(s)</b><br><small>Tomcat WebApp, OSGi bundles, hot-deploy, plugin isolation</small></div>
+        </div>
+        <small>Ask a loader for a class → it asks its <b>parent</b> first → only if parent can't find it does the child try. Child sees parent's classes; parent cannot see child's.</small>
+      </div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card">
+        <div class="kicker">WHY DELEGATE</div>
+        <h3>3 benefits</h3>
+        <ul class="tight">
+          <li><b>Security</b> — user code can't replace <code>java.lang.String</code></li>
+          <li><b>Consistency</b> — a class loaded once, by one loader</li>
+          <li><b>Visibility</b> — child sees parent's types, not vice-versa</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">WHEN TO WRITE ONE</div>
+        <h3>Custom loaders</h3>
+        <ul class="tight">
+          <li>Hot deployment (Tomcat per-webapp)</li>
+          <li>Class isolation / multi-tenant</li>
+          <li>Encrypted or runtime-generated bytecode</li>
+          <li>Plugin systems with isolated spaces</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">WHO BREAKS IT</div>
+        <h3>Child-first models</h3>
+        <ul class="tight">
+          <li><b>Tomcat</b> — webapp classes win over parent (version isolation)</li>
+          <li><b>OSGi</b> — peer-to-peer between bundles</li>
+          <li>Java 9 <b>modules</b> add layer-based loading on top</li>
+        </ul>
+      </div>
+    </div>
+    <table style="margin-top:14px">
+      <thead><tr><th>API</th><th>Loads?</th><th>Links?</th><th>Runs <code>&lt;clinit&gt;</code>?</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code>Class.forName("Foo")</code></td><td>yes</td><td>yes</td><td><b>YES</b></td><td>Uses caller's loader · <code>forName(x,false,cl)</code> skips init</td></tr>
+        <tr><td><code>cl.loadClass("Foo")</code></td><td>yes</td><td>yes</td><td><b>NO</b></td><td>Init deferred to first active use · follows delegation</td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><b>JDBC gotcha:</b> old code used <code>Class.forName("com.mysql.cj.jdbc.Driver")</code> precisely because its <code>&lt;clinit&gt;</code> registers the driver. Since JDBC 4.0 / Java 6, drivers auto-register via <code>ServiceLoader</code> — <code>forName()</code> is no longer needed. <span class="run">→ ClassLoadingDemo.java</span></div>
+    <div class="callout"><b>Class-loader leak:</b> if any reference (ThreadLocal, JDBC driver, shutdown hook) pins a webapp loader, <i>all</i> its classes + their static fields stay alive → <b>Metaspace OOM after repeated redeploys</b>. See section G.</div>
+  </section>
+
+  <!-- ===================== D · JIT / TIERED COMPILATION ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2>JIT: interpreter → C1 → C2, tiered compilation &amp; deopt</h2><span class="tag">JitCompilationDemo</span></div>
+    <table>
+      <thead><tr><th>Level</th><th>Compiler</th><th>Profiling</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td><code>0</code></td><td>Interpreter</td><td>basic</td><td>Runs bytecode directly, gathers counters</td></tr>
+        <tr><td><code>1</code></td><td>C1 full-opt</td><td>none</td><td>Trivial methods, fully optimizable, no profiling cost</td></tr>
+        <tr><td><code>2</code></td><td>C1</td><td>limited</td><td>Invocation / backedge counters only</td></tr>
+        <tr><td><code>3</code></td><td>C1</td><td><b>full</b></td><td>Full profiling — feeds C2's decisions</td></tr>
+        <tr><td><code>4</code></td><td><b>C2</b> server</td><td>uses L3 data</td><td>Inline, escape analysis, loop unroll, vectorize, DCE</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <div class="kicker">TYPICAL PATH</div>
+        <h3>0 → 3 → 4</h3>
+        <p>Interpret → C1 with full profiling → C2 fully optimized. Trivial methods take the shortcut <code>0 → 1</code> (skip C2).</p>
+        <p class="muted"><code>-XX:+TieredCompilation</code> (default since Java 8). <code>-XX:TieredStopAtLevel=1</code> = C1-only for fast startup / less peak.</p>
+      </div>
+      <div class="card">
+        <div class="kicker">DEOPTIMIZATION</div>
+        <h3>A strength, not a bug</h3>
+        <p>C2 speculates from profiles (e.g. monomorphic inline cache). If a new receiver type appears, an "uncommon trap" fires: discard native code, fall back to interpreter, re-profile.</p>
+        <p class="muted">Lets the JIT be aggressive while staying <b>correct</b>. Triggers: mono→poly call site, untaken branch taken, class load invalidating inlined code.</p>
+      </div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card"><div class="kicker">OPT 1</div><h3>Method inlining</h3><p class="muted">Splice callee body into caller. Virtual calls inlined if profiling shows one receiver (monomorphic). <code>-XX:MaxInlineSize=35</code>, <code>FreqInlineSize=325</code>.</p></div>
+      <div class="card"><div class="kicker">OPT 2</div><h3>Loop opts</h3><p class="muted">Unrolling, loop-invariant code motion, range-check elimination, SIMD vectorization.</p></div>
+      <div class="card"><div class="kicker">OPT 3</div><h3>DCE &amp; null-check</h3><p class="muted">Constant folding, unreachable-code removal, implicit null checks via SIGSEGV handler (free on the fast path).</p></div>
+    </div>
+    <div class="callout tip"><b>Warm-up effect:</b> the first calls are interpreted (slow); after the JIT threshold, later calls hit native code and get much faster. This is why JMH benchmarks <b>warm up</b> before measuring. <span class="run">→ JitCompilationDemo.java · demoWarmupEffect()</span></div>
+    <div class="callout"><b>Code cache:</b> native area holding JIT output. If it fills, the JIT <i>stops compiling</i> and perf degrades. <code>-XX:ReservedCodeCacheSize=256m</code> · monitor with <code>jcmd &lt;pid&gt; Compiler.codecache</code>.</div>
+  </section>
+
+  <!-- ===================== E · ESCAPE ANALYSIS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2>Escape analysis — the allocation the JIT never makes</h2><span class="tag">EscapeAnalysisDemo · x-ref #17</span></div>
+    <table>
+      <thead><tr><th>Escape level</th><th>Meaning</th><th>Optimizations unlocked</th></tr></thead>
+      <tbody>
+        <tr><td><code>NoEscape</code></td><td>Used only inside the method</td><td><b>Scalar replacement</b> (fields → registers), no heap alloc, <b>lock elision</b></td></tr>
+        <tr><td><code>ArgEscape</code></td><td>Passed as arg, stays in thread</td><td>Some opts still possible</td></tr>
+        <tr><td><code>GlobalEscape</code></td><td>Stored in field / returned / shared</td><td>Must heap-allocate; no lock elision</td></tr>
+      </tbody>
+    </table>
+    <pre class="code">
+<span class="cm">// NoEscape: p never leaves the loop → JIT scalar-replaces it</span>
+<span class="kw">static long</span> sumWithNoEscape() {
+    <span class="kw">long</span> sum = <span class="ty">0</span>;
+    <span class="kw">for</span> (<span class="kw">int</span> i = <span class="ty">0</span>; i &lt; <span class="ty">1_000_000</span>; i++) {
+        <span class="ty">Point</span> p = <span class="kw">new</span> <span class="ty">Point</span>(i, i + <span class="ty">1</span>);  <span class="cm">// NO object created at runtime:</span>
+        sum += p.x + p.y;               <span class="cm">// x,y become locals → sum += i + (i+1)</span>
+    }
+    <span class="kw">return</span> sum;
+}
+<span class="cm">// GlobalEscape: p escapes to a static field → MUST heap-allocate</span>
+<span class="kw">static</span> <span class="ty">Point</span> lastPoint;
+<span class="cm">// synchronized(p) on a NoEscape p → lock elided entirely</span>
+</pre>
+    <div class="callout"><b>Cross-reference #17:</b> escape analysis is <i>why</i> "not every <code>new</code> allocates on the heap." It reduces GC pressure by keeping short-lived objects off the heap. <code>-XX:+DoEscapeAnalysis</code> is on by default (since 6u23); disable with <code>-XX:-DoEscapeAnalysis</code> only for benchmarking. <span class="run">→ EscapeAnalysisDemo.java</span></div>
+  </section>
+
+  <!-- ===================== F · MEMORY LEAK PATTERNS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2>Memory-leak patterns — reachable but forgotten</h2><span class="tag">MemoryLeakPatterns</span></div>
+    <div class="grid g3">
+      <div class="card"><div class="kicker">PATTERN 1</div><h3>Static collections</h3><p class="muted">A <code>static</code> field is a GC root for the life of its loader. Add-without-remove = grows forever. Fix: bounded/LRU, <code>WeakHashMap</code>, explicit removal.</p></div>
+      <div class="card"><div class="kicker">PATTERN 2</div><h3>Unclosed resources</h3><p class="muted">Streams / connections / result sets hold native handles until an unreliable finalizer runs. Fix: <b>try-with-resources</b>.</p></div>
+      <div class="card"><div class="kicker">PATTERN 3</div><h3>Listeners / callbacks</h3><p class="muted">Registered but never removed → publisher pins subscriber. Fix: deregister, or weak listeners.</p></div>
+      <div class="card"><div class="kicker">PATTERN 4</div><h3>ThreadLocal in pools</h3><p class="muted">Pooled thread lives forever; value set but never <code>remove()</code>d persists forever. Fix: <code>remove()</code> in <code>finally</code>.</p></div>
+      <div class="card"><div class="kicker">PATTERN 5</div><h3>Non-static inner class</h3><p class="muted">Holds implicit <code>Outer.this</code>. If it outlives the outer (as a listener), the outer can't be collected. Fix: prefer <b>static</b> nested (Effective Java Item 24).</p></div>
+      <div class="card"><div class="kicker">PATTERN 6</div><h3>Unbounded caches</h3><p class="muted">Maps with no eviction, <code>String.intern()</code> abuse, forgotten timers/sessions. Fix: eviction policy, <code>Soft</code>/<code>WeakReference</code>.</p></div>
+    </div>
+    <pre class="code">
+<span class="cm">// ThreadLocal leak: value has WEAK key ref but STRONG value ref.</span>
+<span class="cm">// In a thread pool the entry may never be cleaned → leak.</span>
+<span class="kw">private static final</span> <span class="ty">ThreadLocal</span>&lt;<span class="ty">User</span>&gt; CTX = <span class="kw">new</span> <span class="ty">ThreadLocal</span>&lt;&gt;();
+<span class="kw">void</span> handle(<span class="ty">Request</span> r) {
+    CTX.set(r.user());
+    <span class="kw">try</span> { process(); }
+    <span class="kw">finally</span> { CTX.remove(); }   <span class="cm">// ALWAYS remove() — the fix</span>
+}
+</pre>
+    <div class="callout"><b>Definition:</b> a Java "leak" isn't lost pointers — it's objects still <b>reachable from a GC root</b> that you no longer need. Symptom: sawtooth heap with a <i>rising baseline</i> and increasing Full-GC frequency. <span class="run">→ MemoryLeakPatterns.java</span></div>
+  </section>
+
+  <!-- ===================== G · OOM DIAGNOSIS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2>OOM diagnosis workflow</h2><span class="tag">DiagnoseOOM</span></div>
+    <div class="flow">
+      <div class="step old"><div class="box">1. Identify type</div><small>read the OOM message (table below)</small></div>
+      <div class="step old"><div class="box">2. Capture</div><small><code>-XX:+HeapDumpOnOutOfMemoryError</code> · <code>jcmd GC.heap_dump</code></small></div>
+      <div class="step old"><div class="box">3. Analyze</div><small>Eclipse <b>MAT</b>: leak suspects + dominator tree</small></div>
+      <div class="step old"><div class="box">4. Root cause</div><small>largest retained set → follow GC-root path</small></div>
+      <div class="step surv"><div class="box">5. Fix</div><small>bound caches, close resources, weak refs</small></div>
+    </div>
+    <table style="margin-top:14px">
+      <thead><tr><th>OOM message</th><th>Meaning</th><th>Typical fix</th></tr></thead>
+      <tbody>
+        <tr><td><code>Java heap space</code></td><td>Object accumulation fills heap</td><td>Find leak in MAT · check unbounded collections · <code>-Xmx</code></td></tr>
+        <tr><td><code>Metaspace</code></td><td>Too many classes loaded</td><td><b>ClassLoader leak</b> · runaway dynamic proxies · <code>-XX:MaxMetaspaceSize</code></td></tr>
+        <tr><td><code>GC overhead limit exceeded</code></td><td>GC &gt;98% time, &lt;2% recovered</td><td>Heap nearly full — fix leak or raise heap</td></tr>
+        <tr><td><code>unable to create native thread</code></td><td>Hit OS thread limit</td><td>Fewer threads · raise <code>ulimit -u</code> · lower <code>-Xss</code></td></tr>
+        <tr><td><code>Direct buffer memory</code></td><td>NIO direct buffers exhausted</td><td><code>-XX:MaxDirectMemorySize</code> · fix buffer leak</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><b>Production JVM flags:</b> <code>-Xms4g -Xmx4g</code> (fixed heap, no resize pauses) · <code>-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/var/log/java/</code> · <code>-XX:+ExitOnOutOfMemoryError</code> (let the orchestrator restart) · <code>-Xlog:gc*:file=gc.log</code> (always on). <span class="run">→ DiagnoseOOM.java</span></div>
+  </section>
+
+  <!-- ===================== H · PROFILING & THREAD DUMPS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Profiling tools &amp; reading thread dumps</h2><span class="tag">ProfilingToolsOverview · ThreadDumpReading</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">SYMPTOM → SIGNAL</div>
+        <h3>What to gather</h3>
+        <ul class="tight">
+          <li>High CPU → thread dump + CPU profile</li>
+          <li>OOM / high memory → heap dump + GC logs</li>
+          <li>Slow responses → thread dump + latency trace</li>
+          <li>Deadlock → thread dump (JVM auto-detects)</li>
+          <li>Long GC pauses → GC logs + heap analysis</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">SAMPLING vs INSTRUMENTATION</div>
+        <h3>Two profiling styles</h3>
+        <ul class="tight">
+          <li><b>Sampling</b> — periodic stack snapshots, &lt;5% overhead, prod-safe (JFR, async-profiler)</li>
+          <li><b>Instrumentation</b> — inject bytecode, exact but 10–100× slowdown, <b>not</b> for prod</li>
+        </ul>
+      </div>
+    </div>
+    <table style="margin-top:14px">
+      <thead><tr><th>Tool</th><th>Use for</th><th>Command / note</th></tr></thead>
+      <tbody>
+        <tr><td><b>JFR</b></td><td>Always-on low-overhead prod profiling (200+ events)</td><td><code>jcmd &lt;pid&gt; JFR.start duration=60s</code> → analyze in JMC</td></tr>
+        <tr><td><b>jcmd</b></td><td>Swiss-army knife</td><td><code>Thread.print · GC.heap_dump · VM.flags · Compiler.codecache</code></td></tr>
+        <tr><td><b>jmap</b></td><td>Heap dump / histogram</td><td><code>jmap -histo &lt;pid&gt;</code> · <code>-dump:format=b,file=heap.hprof</code></td></tr>
+        <tr><td><b>jstack</b></td><td>Thread dump, deadlock detect</td><td><code>jstack -l &lt;pid&gt;</code> (with lock info)</td></tr>
+        <tr><td><b>jstat</b></td><td>Live GC / class / JIT stats</td><td><code>jstat -gcutil &lt;pid&gt; 1000</code></td></tr>
+        <tr><td><b>Eclipse MAT</b></td><td>Heap-dump forensics</td><td>Leak suspects · dominator tree · OQL</td></tr>
+        <tr><td><b>async-profiler</b></td><td>Flame graphs, prod-safe</td><td>CPU / alloc / lock sampling via perf_events</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <div class="kicker">THREAD STATES</div>
+        <h3>What each state means</h3>
+        <table>
+          <thead><tr><th>State</th><th>Read as</th></tr></thead>
+          <tbody>
+            <tr><td><code>RUNNABLE</code></td><td>Executing (or ready) — if doing I/O, may be stuck on net/disk</td></tr>
+            <tr><td><code>BLOCKED</code></td><td>Waiting for a monitor lock → <b>contention</b></td></tr>
+            <tr><td><code>WAITING</code></td><td><code>wait()/join()/park()</code> — check what for</td></tr>
+            <tr><td><code>TIMED_WAITING</code></td><td><code>sleep()/wait(ms)</code> — usually fine (pooled)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="kicker">RED FLAGS</div>
+        <h3>Reading the dump</h3>
+        <ul class="tight">
+          <li>Many <code>BLOCKED</code> on the same monitor → lock contention</li>
+          <li><code>Found one Java-level deadlock</code> → circular lock order</li>
+          <li>Thread count climbing → thread leak</li>
+          <li>Many threads in one method → bottleneck</li>
+          <li>Count states: <code>grep 'Thread.State' dump | sort | uniq -c</code></li>
+        </ul>
+      </div>
+    </div>
+    <pre class="code">
+<span class="cm">// Detect a deadlock programmatically (JVM also flags it in jstack)</span>
+<span class="ty">ThreadMXBean</span> tb = <span class="ty">ManagementFactory</span>.getThreadMXBean();
+<span class="kw">long</span>[] ids = tb.findDeadlockedThreads();
+<span class="kw">if</span> (ids != <span class="kw">null</span>) {
+    <span class="kw">for</span> (<span class="ty">ThreadInfo</span> ti : tb.getThreadInfo(ids, <span class="kw">true</span>, <span class="kw">true</span>)) {
+        <span class="ty">System</span>.out.println(ti.getThreadName()
+            + <span class="st">" waiting on "</span> + ti.getLockName()
+            + <span class="st">" held by "</span> + ti.getLockOwnerName());   <span class="cm">// circular → deadlock</span>
+    }
+}
+</pre>
+    <div class="callout tip"><b>Ways to grab a thread dump:</b> <code>jcmd &lt;pid&gt; Thread.print</code> (preferred) · <code>jstack -l &lt;pid&gt;</code> · <code>kill -3 &lt;pid&gt;</code> (SIGQUIT → stdout) · <code>ThreadMXBean.dumpAllThreads()</code>. Analyze online with fastthread.io. <span class="run">→ ThreadDumpReading.java · ProfilingToolsOverview.java</span></div>
+  </section>
+
+  <!-- ===================== I · RUN IT — FILE MAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Run it — repo file map</h2><span class="tag">interview.level6_jvm_internals</span></div>
+    <div class="callout"><b>Run:</b> <code>mvn compile</code> &nbsp;·&nbsp; <code>java --enable-preview -cp target/classes interview.level6_jvm_internals.&lt;pkg&gt;.&lt;Class&gt;</code></div>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>Loading lifecycle, delegation, custom loaders, <code>forName</code> vs <code>loadClass</code></td><td><code>ClassLoadingDemo</code></td><td><code>…classloading</code></td></tr>
+        <tr><td>JIT tiers, inlining, deopt, warm-up, code cache</td><td><code>JitCompilationDemo</code></td><td><code>…jit</code></td></tr>
+        <tr><td>Escape analysis: scalar replacement &amp; lock elision</td><td><code>EscapeAnalysisDemo</code></td><td><code>…jit</code></td></tr>
+        <tr><td>6 leak patterns (static, ThreadLocal, inner class, …)</td><td><code>MemoryLeakPatterns</code></td><td><code>…memory_leaks</code></td></tr>
+        <tr><td>OOM types &amp; diagnosis workflow, <code>MemoryMXBean</code></td><td><code>DiagnoseOOM</code></td><td><code>…memory_leaks</code></td></tr>
+        <tr><td>Tool matrix: JFR, jcmd, jmap, jstack, jstat, MAT</td><td><code>ProfilingToolsOverview</code></td><td><code>…profiling</code></td></tr>
+        <tr><td>Thread states, deadlock detection, dump reading</td><td><code>ThreadDumpReading</code></td><td><code>…profiling</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Full base package: <code>interview.level6_jvm_internals</code> — e.g. <code>java --enable-preview -cp target/classes interview.level6_jvm_internals.jit.JitCompilationDemo</code>. Add <code>-XX:+PrintCompilation</code> or <code>-XX:+UnlockDiagnosticVMOptions -XX:+PrintInlining</code> to see the JIT work.</p>
+  </section>
+
+  <!-- ===================== J · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">J</span><h2>Rapid-fire gotchas</h2><span class="tag">Interview closers</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">CLASS LOADING &amp; JIT</div>
+        <h3>Execution</h3>
+        <ul class="tight">
+          <li><b>Prepare</b> sets static defaults; <b>Initialize</b> runs the assignments — two distinct phases.</li>
+          <li><code>static final</code> compile-time constants are <b>inlined</b> — reading them doesn't trigger <code>&lt;clinit&gt;</code>.</li>
+          <li><code>&lt;clinit&gt;</code> is once-only and thread-safe → holder idiom singleton.</li>
+          <li><code>Class.forName</code> initializes; <code>loadClass</code> does not.</li>
+          <li>Bootstrap loader is <code>null</code> in Java code — not a real object.</li>
+          <li>JIT compiles bytecode, <b>not</b> source; warm up before benchmarking.</li>
+          <li>Deopt is normal and healthy — enables aggressive speculation.</li>
+          <li>Escape analysis can make <code>new</code> allocate <b>nothing</b> (scalar replacement).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">LEAKS &amp; DIAGNOSTICS</div>
+        <h3>When it breaks</h3>
+        <ul class="tight">
+          <li>A Java leak = still <b>reachable</b>, not lost — reachability, not free().</li>
+          <li>Always <code>ThreadLocal.remove()</code> in pooled threads (finally block).</li>
+          <li>Prefer <b>static</b> nested classes to avoid pinning the outer instance.</li>
+          <li><b>Metaspace</b> OOM after redeploys ⇒ classloader leak, not heap.</li>
+          <li>Heap dump <b>pauses the JVM</b> — for &gt;10GB heaps prefer JFR alloc profiling.</li>
+          <li><code>GC overhead limit exceeded</code> = thrashing, not a hard fill.</li>
+          <li>Turn GC logs on <b>before</b> the incident — post-mortem needs data.</li>
+          <li>Many <code>BLOCKED</code> on one monitor = contention; <code>jstack</code> auto-flags deadlocks.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <b>JVM Execution — Class Loading, JIT &amp; Diagnostics</b> — Canvas #18 · Level 6 (JVM Internals) ·
+    Source: <code>src/main/java/interview/level6_jvm_internals/{classloading,jit,memory_leaks,profiling}</code> ·
+    Companion: Canvas #17 <i>JVM Memory &amp; GC</i> ·
+    Java Interview Prep repo.
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Locks &amp; Synchronizers — Interview Canvas</title>
+<link rel="stylesheet" href="assets/canvas.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <h1>Locks &amp; Synchronizers</h1>
+    <div class="sub">Two jobs, two toolboxes. <b>Mutual exclusion</b> (<code>synchronized</code>, <code>ReentrantLock</code>, <code>ReadWriteLock</code>, <code>Condition</code>) keeps threads out of each other's way; <b>coordination</b> (<code>CountDownLatch</code>, <code>CyclicBarrier</code>, <code>Semaphore</code>, <code>Phaser</code>) makes them wait for each other. Know which tool answers "who goes in" vs. "when do we all move on".</div>
+    <div class="badges">
+      <span class="badge lvl">Level 3 · Concurrency</span>
+      <span class="badge">Senior</span>
+      <span class="badge">Java 21</span>
+      <span class="badge">7 source files</span>
+      <span class="badge">java.util.concurrent.locks · j.u.c</span>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--eden)"></i> ReentrantLock vs synchronized</span>
+      <span><i class="dot" style="background:var(--survivor)"></i> ReadWriteLock</span>
+      <span><i class="dot" style="background:var(--old)"></i> Condition (await / signal)</span>
+      <span><i class="dot" style="background:var(--meta)"></i> Latch &amp; Barrier</span>
+      <span><i class="dot" style="background:var(--stack)"></i> Semaphore (permits)</span>
+      <span><i class="dot" style="background:var(--gc)"></i> Phaser / phase flow</span>
+    </div>
+  </header>
+
+  <!-- ===================== A · BIG PICTURE ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">A</span><h2>The 30-second big picture — which tool answers which question?</h2><span class="tag">Mental model</span></div>
+    <div class="flow">
+      <div class="step eden"><div class="box">Only one in?</div><small><code>synchronized</code> / <code>ReentrantLock</code> — <b>mutual exclusion</b></small></div>
+      <div class="step surv"><div class="box">Many readers, one writer?</div><small><code>ReadWriteLock</code> — read shares, write is exclusive</small></div>
+      <div class="step old"><div class="box">Wait for a condition?</div><small><code>Condition.await()</code> / <code>signal()</code> inside a lock</small></div>
+      <div class="step meta"><div class="box">Wait for N events / rendezvous?</div><small><code>CountDownLatch</code> (once) · <code>CyclicBarrier</code> (reuse)</small></div>
+      <div class="step dead"><div class="box">Limit concurrency / dynamic phases?</div><small><code>Semaphore</code> (N permits) · <code>Phaser</code> (dynamic)</small></div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="callout tip"><b>Exclusion family</b> (a lock is held by exactly one thread): <code>synchronized</code> → <code>ReentrantLock</code> → <code>ReadWriteLock</code> → <code>Condition</code>. All answer <i>"who is allowed inside the critical section right now?"</i></div>
+      <div class="callout tip"><b>Coordination family</b> (no ownership, threads signal each other): <code>CountDownLatch</code>, <code>CyclicBarrier</code>, <code>Semaphore</code>, <code>Phaser</code>. All answer <i>"when may we proceed together?"</i></div>
+    </div>
+  </section>
+
+  <!-- ===================== B · ReentrantLock vs synchronized ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">B</span><h2><code>ReentrantLock</code> vs <code>synchronized</code></h2><span class="tag">Mutual exclusion</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// ReentrantLock_API.java — the extra powers over 'synchronized'</span>
+<span class="kw">static</span> <span class="ty">Lock</span> lock = <span class="kw">new</span> <span class="ty">ReentrantLock</span>(<span class="kw">true</span>);   <span class="cm">// fairness = FIFO</span>
+
+lock.lock();
+<span class="kw">try</span> {
+    <span class="kw">int</span> h = ((<span class="ty">ReentrantLock</span>) lock).getHoldCount(); <span class="cm">// reentrancy depth</span>
+} <span class="kw">finally</span> { lock.unlock(); }               <span class="cm">// ALWAYS in finally</span>
+
+<span class="kw">if</span> (lock.tryLock()) {                      <span class="cm">// non-blocking: grab or move on</span>
+    <span class="kw">try</span> { <span class="cm">/* work */</span> } <span class="kw">finally</span> { lock.unlock(); }
+}
+
+<span class="kw">if</span> (lock.tryLock(<span class="kw">5</span>, <span class="ty">TimeUnit</span>.SECONDS)) {   <span class="cm">// timed + interruptible</span>
+    <span class="kw">try</span> { <span class="cm">/* work */</span> } <span class="kw">finally</span> { lock.unlock(); }
+}</pre>
+        <div class="callout"><b>The one trap:</b> <code>synchronized</code> releases automatically at block exit; <code>ReentrantLock</code> does <b>not</b>. Forget <code>unlock()</code> in a <code>finally</code> and any exception leaks a permanently-held lock → deadlock. <span class="run">→ ReentrantLock_API.java</span></div>
+      </div>
+      <div class="grid" style="gap:14px">
+        <div class="card">
+          <div class="kicker">Why "Reentrant"</div>
+          <h3>Same thread re-acquires</h3>
+          <p class="muted">A thread already holding the lock can <code>lock()</code> again; <code>getHoldCount()</code> counts the depth. It stays locked until an equal number of <code>unlock()</code> calls. Both <code>synchronized</code> and <code>ReentrantLock</code> are reentrant.</p>
+        </div>
+        <div class="card">
+          <div class="kicker">Fairness</div>
+          <h3><code>new ReentrantLock(true)</code></h3>
+          <p class="muted">Fair = longest-waiting thread wins (FIFO), preventing starvation but lowering throughput. Default (<code>false</code>) is barging/unfair and faster. <code>synchronized</code> is always unfair.</p>
+        </div>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Capability</th><th><code>synchronized</code></th><th><code>ReentrantLock</code></th></tr></thead>
+      <tbody>
+        <tr><td>Release</td><td>Automatic at block exit</td><td>Manual — <code>unlock()</code> in <code>finally</code></td></tr>
+        <tr><td>Try without blocking</td><td>No</td><td><code>tryLock()</code></td></tr>
+        <tr><td>Timed acquire</td><td>No</td><td><code>tryLock(time, unit)</code></td></tr>
+        <tr><td>Interruptible wait</td><td>No</td><td><code>lockInterruptibly()</code></td></tr>
+        <tr><td>Fairness policy</td><td>No (always unfair)</td><td>Optional FIFO</td></tr>
+        <tr><td>Multiple wait-sets</td><td>One (the object monitor)</td><td>Many via <code>newCondition()</code></td></tr>
+        <tr><td>Reentrant</td><td>Yes</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== C · ReadWriteLock ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">C</span><h2><code>ReentrantReadWriteLock</code> — many readers OR one writer</h2><span class="tag">Read/write split</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// ReentrantLock_ReadWrite_API.java</span>
+<span class="ty">ReentrantReadWriteLock</span> lock = <span class="kw">new</span> <span class="ty">ReentrantReadWriteLock</span>();
+<span class="ty">ReadLock</span>  readLock  = lock.readLock();   <span class="cm">// SHARED</span>
+<span class="ty">WriteLock</span> writeLock = lock.writeLock();  <span class="cm">// EXCLUSIVE</span>
+
+<span class="kw">void</span> readResource() {
+    readLock.lock();                        <span class="cm">// many threads at once</span>
+    <span class="kw">try</span> { <span class="cm">/* view resource */</span> }
+    <span class="kw">finally</span> { readLock.unlock(); }
+}
+<span class="kw">void</span> writeResource() {
+    writeLock.lock();                       <span class="cm">// blocks ALL readers + writers</span>
+    <span class="kw">try</span> { <span class="cm">/* mutate resource */</span> }
+    <span class="kw">finally</span> { writeLock.unlock(); }
+}</pre>
+      </div>
+      <div class="memmap">
+        <div class="region" style="border-color:#2f6f66;background:rgba(45,212,191,.05)">
+          <span class="rlabel">Concurrency policy</span>
+          <div class="row">
+            <div class="zone eden"><b>Read + Read</b>allowed together — reads don't mutate, so unlimited concurrent readers</div>
+            <div class="zone" style="border-color:var(--warn);background:rgba(248,113,113,.06)"><b>Read + Write</b>blocked — a writer waits for readers to drain, readers wait for the writer</div>
+            <div class="zone meta"><b>Write + Write</b>blocked — exclusive, exactly one writer</div>
+          </div>
+        </div>
+        <p class="muted" style="margin:10px 2px 0">Best when reads <b>vastly</b> outnumber writes. Under heavy writes the write-lock serialises everything and you lose to a plain <code>ReentrantLock</code>. Supports <b>downgrade</b> (hold write → acquire read → release write) but <b>not upgrade</b> (read → write deadlocks).</p>
+      </div>
+    </div>
+    <div class="callout"><b>Interview gotcha:</b> upgrading a read lock to a write lock while still holding the read lock <b>deadlocks</b> — the writer waits for all readers (including itself) to release. Release the read lock first, or use <code>StampedLock.tryConvertToWriteLock</code>. <span class="run">→ ReentrantLock_ReadWrite_API.java</span></div>
+  </section>
+
+  <!-- ===================== D · Condition ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">D</span><h2><code>Condition</code> — <code>await()</code> / <code>signal()</code> (the lock's wait-sets)</h2><span class="tag">Coordination inside a lock</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// LockCondition.java — bounded-buffer producer/consumer</span>
+<span class="ty">Lock</span> lock = <span class="kw">new</span> <span class="ty">ReentrantLock</span>();
+<span class="ty">Condition</span> added   = lock.newCondition();   <span class="cm">// "not empty"</span>
+<span class="ty">Condition</span> removed = lock.newCondition();   <span class="cm">// "not full"</span>
+
+<span class="kw">void</span> produce() <span class="kw">throws</span> <span class="ty">InterruptedException</span> {
+    lock.lock();
+    <span class="kw">try</span> {
+        <span class="kw">while</span> (count == <span class="ty">Integer</span>.MAX_VALUE)  <span class="cm">// while, not if!</span>
+            removed.await();                <span class="cm">// releases lock, sleeps</span>
+        addData();
+        added.signal();                     <span class="cm">// wake a consumer</span>
+    } <span class="kw">finally</span> { lock.unlock(); }
+}</pre>
+      </div>
+      <div class="grid" style="gap:14px">
+        <div class="card">
+          <div class="kicker">Why two Conditions</div>
+          <h3>Targeted wake-ups</h3>
+          <p class="muted">One <code>ReentrantLock</code> can spawn <b>multiple</b> wait-sets. Producers wait on <code>removed</code>, consumers on <code>added</code> — so a <code>signal()</code> wakes only the relevant side. With <code>synchronized</code> you get a <b>single</b> monitor, forcing <code>notifyAll()</code> and spurious wake-ups of the wrong role.</p>
+        </div>
+        <div class="card">
+          <div class="kicker">Mapping</div>
+          <h3><code>Object</code> monitor ⇄ <code>Condition</code></h3>
+          <p class="muted"><code>wait()</code> → <code>await()</code>, <code>notify()</code> → <code>signal()</code>, <code>notifyAll()</code> → <code>signalAll()</code>. Both require you to <b>hold the lock/monitor</b> when calling, and both release it while parked.</p>
+        </div>
+      </div>
+    </div>
+    <div class="callout"><b>#1 concurrency bug:</b> guard the wait with <code>while</code>, never <code>if</code>. On wake the condition may already be false again (another thread raced in) plus JVMs allow <b>spurious wake-ups</b>. <code>await()</code> must always re-check the predicate in a loop. <span class="run">→ LockCondition.java</span></div>
+  </section>
+
+  <!-- ===================== E · Latch vs Barrier ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">E</span><h2><code>CountDownLatch</code> vs <code>CyclicBarrier</code></h2><span class="tag">Wait-for-N vs rendezvous</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// CountDownLatchDemo.java — start-gun + done-signal pattern</span>
+<span class="ty">CountDownLatch</span> start = <span class="kw">new</span> <span class="ty">CountDownLatch</span>(<span class="kw">1</span>);      <span class="cm">// gate</span>
+<span class="ty">CountDownLatch</span> done  = <span class="kw">new</span> <span class="ty">CountDownLatch</span>(N);      <span class="cm">// tracker</span>
+
+<span class="cm">// worker thread:</span>
+start.await();                 <span class="cm">// all block on the gate</span>
+<span class="kw">try</span> { doWork(); }
+<span class="kw">finally</span> { done.countDown(); } <span class="cm">// signal completion in finally</span>
+
+<span class="cm">// main thread:</span>
+start.countDown();             <span class="cm">// fire the gun — release ALL at once</span>
+done.await(<span class="kw">10</span>, <span class="ty">TimeUnit</span>.SECONDS);  <span class="cm">// wait, with timeout</span></pre>
+      </div>
+      <div>
+        <pre class="code"><span class="cm">// CyclicBarrierDemo.java — N workers rendezvous each phase</span>
+<span class="ty">CyclicBarrier</span> barrier = <span class="kw">new</span> <span class="ty">CyclicBarrier</span>(WORKERS, () -&gt; {
+    <span class="cm">// barrier action: runs in the LAST arriver,</span>
+    <span class="cm">// after all arrive, BEFORE any is released</span>
+    aggregatePhaseResults();
+});
+
+<span class="kw">for</span> (<span class="kw">int</span> phase = <span class="kw">0</span>; phase &lt; PHASES; phase++) {
+    computePhase(phase);
+    barrier.await();  <span class="cm">// wait for peers; auto-RESETS after trip</span>
+}
+<span class="cm">// one thread late/interrupted → BrokenBarrierException for ALL</span></pre>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Aspect</th><th><code>CountDownLatch</code></th><th><code>CyclicBarrier</code></th></tr></thead>
+      <tbody>
+        <tr><td>Reusable?</td><td><b>No</b> — one-shot, cannot reset</td><td><b>Yes</b> — auto-resets after every trip</td></tr>
+        <tr><td>Who waits vs signals</td><td>Different threads (waiters ≠ counters)</td><td>Same threads — all both wait <b>and</b> signal</td></tr>
+        <tr><td>Semantics</td><td>"Wait for N <b>events</b>"</td><td>"N <b>threads</b> rendezvous at a point"</td></tr>
+        <tr><td>Action on completion</td><td>None</td><td>Optional barrier <code>Runnable</code></td></tr>
+        <tr><td>Failure mode</td><td>Extra <code>countDown()</code> = harmless no-op</td><td>One fails → <code>BrokenBarrierException</code> for all</td></tr>
+        <tr><td>Count changes</td><td>Only down, floored at 0</td><td>Fixed party count</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g2" style="margin-top:6px">
+      <div class="callout"><b>Q: Reset a CountDownLatch?</b> No. Once the count hits zero it stays open forever. Need reuse → use <code>CyclicBarrier</code> or <code>Phaser</code>. <span class="run">→ CountDownLatchDemo.java</span></div>
+      <div class="callout"><b>Q: When does the barrier action run?</b> After the last party arrives but <b>before</b> anyone is released, in the last-arriving thread — ideal for phase aggregation/logging. <span class="run">→ CyclicBarrierDemo.java</span></div>
+    </div>
+  </section>
+
+  <!-- ===================== F · Semaphore ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">F</span><h2><code>Semaphore</code> — N permits (the parking lot)</h2><span class="tag">Bounded concurrency</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// SemaphoreDemo.java — connection pool + rate limiter</span>
+<span class="ty">Semaphore</span> pool = <span class="kw">new</span> <span class="ty">Semaphore</span>(<span class="kw">3</span>, <span class="kw">true</span>);  <span class="cm">// 3 permits, FIFO</span>
+
+pool.acquire();               <span class="cm">// blocks if none free (-1 permit)</span>
+<span class="kw">try</span> { useConnection(); }
+<span class="kw">finally</span> { pool.release(); } <span class="cm">// +1 permit — ANY thread may release</span>
+
+<span class="cm">// rate limiter: reject instead of block</span>
+<span class="kw">boolean</span> ok = limiter.tryAcquire(<span class="kw">500</span>, <span class="ty">TimeUnit</span>.MILLISECONDS);
+<span class="kw">if</span> (ok) {
+    <span class="kw">try</span> { handleRequest(); } <span class="kw">finally</span> { limiter.release(); }
+} <span class="kw">else</span> {
+    reject();                 <span class="cm">// timed out → rate limited</span>
+}</pre>
+        <div class="callout"><b>Trap:</b> a permit is <b>not owned</b> by the acquirer. Calling <code>release()</code> without a matching <code>acquire()</code> silently <b>raises</b> the permit count above the initial N — a classic accidental leak. <span class="run">→ SemaphoreDemo.java</span></div>
+      </div>
+      <div class="grid" style="gap:14px">
+        <div class="card">
+          <div class="kicker">Semaphore vs Lock</div>
+          <h3>Counting vs mutual exclusion</h3>
+          <p class="muted">A <code>Lock</code> admits exactly one thread and is <b>owned</b> (only the holder unlocks). A <code>Semaphore</code> admits up to N and has <b>no ownership</b> — any thread can release. Use a Lock for a critical section, a Semaphore for a resource pool.</p>
+        </div>
+        <div class="card">
+          <div class="kicker">Binary semaphore vs mutex</div>
+          <h3><code>Semaphore(1)</code> ≠ mutex</h3>
+          <p class="muted">Both allow one thread, but a mutex has ownership (only the locker unlocks) while a binary semaphore has none (any thread releases). <code>ReentrantLock</code> is a mutex; <code>Semaphore(1)</code> is a binary semaphore — and it's <b>not reentrant</b>.</p>
+        </div>
+        <div class="card">
+          <div class="kicker">Key API</div>
+          <h3>acquire / tryAcquire / release</h3>
+          <p class="muted"><span class="pill">acquire(n)</span><span class="pill">tryAcquire()</span><span class="pill">tryAcquire(t,u)</span><span class="pill">release(n)</span><span class="pill">availablePermits()</span><span class="pill">getQueueLength()</span><span class="pill">drainPermits()</span></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== G · Phaser ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">G</span><h2><code>Phaser</code> — a CyclicBarrier with dynamic parties + phases</h2><span class="tag">Advanced coordination</span></div>
+    <div class="grid g2">
+      <div>
+        <pre class="code"><span class="cm">// PhaserDemo.java — terminate after MAX_PHASES</span>
+<span class="ty">Phaser</span> phaser = <span class="kw">new</span> <span class="ty">Phaser</span>() {
+    <span class="kw">protected boolean</span> onAdvance(<span class="kw">int</span> phase, <span class="kw">int</span> parties) {
+        <span class="cm">// runs when the last party arrives each phase</span>
+        <span class="kw">return</span> phase &gt;= MAX_PHASES - <span class="kw">1</span> || parties == <span class="kw">0</span>;
+    }                              <span class="cm">// true = TERMINATE the phaser</span>
+};
+phaser.register();                 <span class="cm">// +1 party (main)</span>
+
+<span class="cm">// worker loop:</span>
+<span class="kw">while</span> (!phaser.isTerminated()) {
+    doWork(phaser.getPhase());
+    phaser.arriveAndAwaitAdvance();  <span class="cm">// arrive + wait for peers</span>
+}
+<span class="cm">// dynamic: register() to join, arriveAndDeregister() to leave</span></pre>
+      </div>
+      <div>
+        <table>
+          <thead><tr><th>Feature</th><th>Latch</th><th>Barrier</th><th>Phaser</th></tr></thead>
+          <tbody>
+            <tr><td>Reusable</td><td>No</td><td>Yes</td><td>Yes</td></tr>
+            <tr><td>Dynamic parties</td><td>No</td><td>No</td><td><b>Yes</b></td></tr>
+            <tr><td>Phase tracking</td><td>No</td><td>Implicit</td><td><b>Explicit</b></td></tr>
+            <tr><td>Termination</td><td>At zero</td><td>N/A</td><td><code>onAdvance()</code></td></tr>
+            <tr><td>Arrive ≠ wait</td><td>Yes</td><td>No</td><td>Yes</td></tr>
+            <tr><td>Tiered/tree</td><td>No</td><td>No</td><td>Yes</td></tr>
+          </tbody>
+        </table>
+        <div class="callout tip"><b>onAdvance(phase, parties)</b> fires when the last party arrives; return <code>true</code> to terminate (all future <code>await</code>s return instantly). Override it to stop after N phases or when parties drop to zero. <span class="run">→ PhaserDemo.java</span></div>
+      </div>
+    </div>
+    <div class="flow" style="margin-top:4px">
+      <div class="step eden"><div class="box">register()</div><small>party joins — even mid-run (dynamic)</small></div>
+      <div class="step surv"><div class="box">arriveAndAwaitAdvance()</div><small>signal done for this phase, block for peers</small></div>
+      <div class="step old"><div class="box">onAdvance(phase,n)</div><small>last arriver runs it → advance or terminate</small></div>
+      <div class="step dead"><div class="box">arriveAndDeregister()</div><small>party leaves; count drops, others move on</small></div>
+    </div>
+    <p class="muted" style="margin:6px 2px 0">Use it when the number of participants <b>changes over time</b> (web crawler spawning tasks per URL) or when you need a <b>fixed phase count then stop</b> — things a <code>CyclicBarrier</code> cannot express.</p>
+  </section>
+
+  <!-- ===================== H · RUN IT — FILE MAP ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">H</span><h2>Run it — repo file map</h2><span class="tag">interview.level3_multithreading</span></div>
+    <div class="callout tip" style="font-size:13px">
+      <span class="run" style="color:var(--survivor)">mvn compile</span> &nbsp;·&nbsp;
+      <span class="run" style="color:var(--survivor)">java --enable-preview -cp target/classes interview.level3_multithreading.&lt;pkg&gt;.&lt;Class&gt;</span>
+    </div>
+    <table>
+      <thead><tr><th>Concept</th><th>Class</th><th>Package</th></tr></thead>
+      <tbody>
+        <tr><td>ReentrantLock powers (tryLock, fairness, hold count, timed)</td><td><code>ReentrantLock_API</code></td><td><code>…locks</code></td></tr>
+        <tr><td>ReadWriteLock (shared read / exclusive write)</td><td><code>ReentrantLock_ReadWrite_API</code></td><td><code>…locks</code></td></tr>
+        <tr><td>Condition — await/signal producer-consumer</td><td><code>LockCondition</code></td><td><code>…locks</code></td></tr>
+        <tr><td>CountDownLatch — start-gun + done-signal</td><td><code>CountDownLatchDemo</code></td><td><code>…synchronizers</code></td></tr>
+        <tr><td>CyclicBarrier — multi-phase rendezvous + action</td><td><code>CyclicBarrierDemo</code></td><td><code>…synchronizers</code></td></tr>
+        <tr><td>Semaphore — connection pool + rate limiter</td><td><code>SemaphoreDemo</code></td><td><code>…synchronizers</code></td></tr>
+        <tr><td>Phaser — dynamic parties + termination</td><td><code>PhaserDemo</code></td><td><code>…synchronizers</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted" style="margin:8px 2px 0"><code>…locks</code> = <code>interview.level3_multithreading.locks</code> &nbsp;·&nbsp; <code>…synchronizers</code> = <code>interview.level3_multithreading.synchronizers</code>. Every class has a <code>main()</code> — run it and watch the interleaved console output.</p>
+  </section>
+
+  <!-- ===================== I · RAPID-FIRE GOTCHAS ===================== -->
+  <section>
+    <div class="sec-h"><span class="n">I</span><h2>Rapid-fire gotchas</h2><span class="tag">Last-minute scan</span></div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="kicker">Locks &amp; conditions</div>
+        <ul class="tight">
+          <li>Always <code>unlock()</code> in a <code>finally</code> — <code>ReentrantLock</code> won't auto-release.</li>
+          <li>Guard <code>await()</code> with <code>while</code>, never <code>if</code> — spurious wake-ups are legal.</li>
+          <li>Must <b>hold the lock</b> to call <code>await()</code>/<code>signal()</code>, else <code>IllegalMonitorStateException</code>.</li>
+          <li>Read→write lock <b>upgrade deadlocks</b>; write→read <b>downgrade</b> is fine.</li>
+          <li><code>ReadWriteLock</code> wins only when reads ≫ writes; else prefer a plain lock.</li>
+          <li>Fair locks prevent starvation but cost throughput; <code>synchronized</code> is always unfair.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="kicker">Synchronizers</div>
+        <ul class="tight">
+          <li><code>CountDownLatch</code> is one-shot — extra <code>countDown()</code> calls are harmless no-ops.</li>
+          <li>Call <code>countDown()</code>/<code>release()</code> in a <code>finally</code> or a crashed worker hangs the waiter.</li>
+          <li>One broken thread trips <code>BrokenBarrierException</code> for <b>all</b> at a <code>CyclicBarrier</code>.</li>
+          <li>Semaphore permits are unowned — stray <code>release()</code> inflates the permit count.</li>
+          <li><code>Semaphore(1)</code> ≈ mutex but has no ownership and is <b>not reentrant</b>.</li>
+          <li><code>Phaser</code> = reusable + dynamic parties + <code>onAdvance()</code> termination; the flexible one.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Canvas #11 · Locks &amp; Synchronizers · Level 3 · Concurrency (Senior) ·
+    Source: <code>src/main/java/interview/level3_multithreading/{locks, synchronizers}</code> ·
+    Java 21 <code>--enable-preview</code>
+  </footer>
+
+</div>
+</body>
+</html>
