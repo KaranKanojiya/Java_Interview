@@ -9,7 +9,7 @@
 ```
 Level 1  [==========]  Core Java           Mid-Level       30 questions   39 files
 Level 2  [==========]  Java 8 Features     Mid/Senior      20 questions   25 files
-Level 3  [==========]  Multithreading      Senior          25 questions   31 files
+Level 3  [==========]  Multithreading      Senior          25 questions   45 files
 Level 4  [==========]  Java 9-17           Senior/Staff    15 questions   16 files
 Level 5  [==========]  Java 17-21          Staff           15 questions   15 files
 Level 6  [==========]  JVM Internals       Staff/Principal 15 questions   15 files
@@ -103,6 +103,9 @@ src/main/java/interview/
 |   |-- synchronizers/                    # CountDownLatch, CyclicBarrier, Semaphore, Phaser
 |   |-- fork_join/                        # ForkJoinPool, RecursiveTask, work-stealing
 |   |-- patterns/                         # Producer-Consumer, Deadlock detection/prevention
+|   |-- real_world_problems/              # Odd-even, GB file upload, large PDF, mmap file processing,
+|   |                                     # rate limiter, bulk DB insert, crawler, LRU cache, singleton,
+|   |                                     # deadlock-free transfer, external sort (K-way merge)
 |
 |-- level4_java9to17/                     # Modern Java -- Senior/Staff
 |   |-- var_type/                         # Local variable type inference
