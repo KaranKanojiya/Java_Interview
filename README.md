@@ -8,7 +8,7 @@
 
 ```
 Level 1  [==========]  Core Java           Mid-Level       30 questions   39 files
-Level 2  [==========]  Java 8 Features     Mid/Senior      20 questions   25 files
+Level 2  [==========]  Java 8 Features     Mid/Senior      20 questions   39 files
 Level 3  [==========]  Multithreading      Senior          25 questions   45 files
 Level 4  [==========]  Java 9-17           Senior/Staff    15 questions   16 files
 Level 5  [==========]  Java 17-21          Staff           15 questions   15 files
@@ -89,6 +89,9 @@ src/main/java/interview/
 |
 |-- level2_java8/                         # Java 8 Features -- Mid/Senior
 |   |-- streams/                          # Stream API, exercises, map/flatMap/reduce/groupingBy
+|   |   |-- real_world_problems/          # Log/event processing: service flapping, latest status, alerts,
+|   |                                     # downtime, brute-force login, API p95, dup txns, sessions, orders,
+|   |                                     # dedupe, sensors, stock streaks, top-K errors (+ follow-ups)
 |   |-- lambda/                           # Lambda expressions, functional interfaces
 |   |-- functional_interfaces/            # UPI payment example, Predicate/Function/Consumer/Supplier
 |   |-- optional/                         # Optional best practices, anti-patterns
@@ -105,7 +108,7 @@ src/main/java/interview/
 |   |-- patterns/                         # Producer-Consumer, Deadlock detection/prevention
 |   |-- real_world_problems/              # Odd-even, GB file upload, large PDF, mmap file processing,
 |   |                                     # rate limiter, bulk DB insert, crawler, LRU cache, singleton,
-|   |                                     # deadlock-free transfer, external sort (K-way merge)
+|   |                                     # deadlock-free transfer, external sort (K-way merge) + prep guide README
 |
 |-- level4_java9to17/                     # Modern Java -- Senior/Staff
 |   |-- var_type/                         # Local variable type inference
@@ -880,6 +883,38 @@ Used when you need to convert primitive stream elements to objects for further o
 
 ---
 
+### Real-World Stream Problems: Log & Event Processing
+
+> Scenario coding rounds ("here are some log lines, find X"). They all follow one pattern:
+> **parse → group by key → sort by time → walk adjacent pairs / streak / window → collect**.
+> The usual bug is comparing each record with the previous **line** instead of the previous record **of the same key**.
+> Each file has a Streams solution, a loop or single-pass version, edge cases, and **follow-up questions implemented in code**.
+
+📘 **Prep guide:** [`streams/real_world_problems/README.md`](src/main/java/interview/level2_java8/streams/real_world_problems/README.md) covers how to clarify the problem, recognize the pattern, choose between a stream and a loop, choose between a `record`, a class and a separate `PaymentService`-style class, how to narrate, and common mistakes.
+
+| # | Problem | Main technique | Example follow-ups | File |
+|---|---------|---------------|-------------------|------|
+| 1 | Service flapping (every status changes) | `groupingBy` + `IntStream.range` adjacent `allMatch` | multiple instances per service, unsorted input, ≥60% rule, Kafka memory | [`ServiceFlappingDetector`](src/main/java/interview/level2_java8/streams/real_world_problems/ServiceFlappingDetector.java) |
+| 2 | Latest status per service / who's DOWN now | `toMap` + `BinaryOperator.maxBy` | same-ts tie, instance quorum, stale heartbeat, DOWN since | [`LatestStatusPerService`](src/main/java/interview/level2_java8/streams/real_world_problems/LatestStatusPerService.java) |
+| 3 | Count UP→DOWN transitions | adjacent-pair `filter().count()` | transition matrix, most unstable, per-instance rollup | [`StatusTransitionCount`](src/main/java/interview/level2_java8/streams/real_world_problems/StatusTransitionCount.java) |
+| 4 | Alert on N consecutive DOWN | streak counter `Map.merge` | alert once + RECOVERED, time-based, ≥50% instances down | [`ConsecutiveDownAlert`](src/main/java/interview/level2_java8/streams/real_world_problems/ConsecutiveDownAlert.java) |
+| 5 | Total downtime / availability | intervals from adjacent events | MTTR, longest outage, service down only when ALL instances down (sweep line) | [`TotalDowntime`](src/main/java/interview/level2_java8/streams/real_world_problems/TotalDowntime.java) |
+| 6 | ≥3 failed logins in 60s | sliding window `Deque` per user | reset on success, credential stuffing per IP, bounded memory | [`BruteForceLoginDetector`](src/main/java/interview/level2_java8/streams/real_world_problems/BruteForceLoginDetector.java) |
+| 7 | API logs: top-K, avg/p95 latency, 5xx% | `counting`, `summarizingInt`, `partitioningBy` | path normalization, top-K heap O(n log K), p95 at scale | [`ApiLogAnalytics`](src/main/java/interview/level2_java8/streams/real_world_problems/ApiLogAnalytics.java) |
+| 8 | Duplicate transactions within 5 min | composite record key + adjacent compare | chained vs anchored window, BigDecimal equals trap, idempotency | [`DuplicateTransactionDetector`](src/main/java/interview/level2_java8/streams/real_world_problems/DuplicateTransactionDetector.java) |
+| 9 | Sessionize clicks (30-min gap) | split on gaps | max session length, avg duration, watermarks | [`ClickSessionizer`](src/main/java/interview/level2_java8/streams/real_world_problems/ClickSessionizer.java) |
+| 10 | Order lifecycle: final state, stuck orders | `EnumSet`/`EnumMap` collectors | invalid transitions (state machine), fulfilment time, SLA breach | [`OrderLifecycle`](src/main/java/interview/level2_java8/streams/real_world_problems/OrderLifecycle.java) |
+| 11 | Dedupe events, keep latest per id | `toMap(..., maxBy, LinkedHashMap::new)` | keep first, `distinctByKey`, conflicts, tombstones | [`DeduplicateLatestEvent`](src/main/java/interview/level2_java8/streams/real_world_problems/DeduplicateLatestEvent.java) |
+| 12 | Sensor out of range K times in a row | run-length episodes | per-type thresholds, moving average, gap breaks run | [`SensorOutOfRange`](src/main/java/interview/level2_java8/streams/real_world_problems/SensorOutOfRange.java) |
+| 13 | Longest rising price streak | single-pass streak | max profit (1 trade / unlimited), best-day % | [`StockRisingStreak`](src/main/java/interview/level2_java8/streams/real_world_problems/StockRisingStreak.java) |
+| 14 | Top-K error messages | regex parse + normalize + `counting` | top-K per service, 50 GB file via `Files.lines`, errors/minute | [`TopKErrorMessages`](src/main/java/interview/level2_java8/streams/real_world_problems/TopKErrorMessages.java) |
+
+```bash
+java --enable-preview -cp target/classes interview.level2_java8.streams.real_world_problems.ServiceFlappingDetector
+```
+
+---
+
 ## Level 3: Multithreading & Concurrency (Senior) -- 25 Questions
 
 > Concurrency is the dividing line between mid-level and senior. If you can explain these topics clearly AND write the code, you are ready for senior roles.
@@ -1249,6 +1284,14 @@ Callable<String> task = () -> "result";
 Future<String> future = executor.submit(task);
 String result = future.get(); // blocks until done
 ```
+
+---
+
+### Real-World Multithreading Problems
+
+> 14 scenario problems in four groups: **coordination** (odd/even, ABC, round-robin), **partition → merge** (multi-GB file, external sort, chunked upload, parallel downloads), **pipelines** (large PDF, bulk DB insert, web crawler) and **shared state** (deadlock-free transfer, rate limiter, LRU cache, singleton).
+
+📘 **Prep guide:** [`level3_multithreading/real_world_problems/README.md`](src/main/java/interview/level3_multithreading/real_world_problems/README.md) has the problem table plus how to clarify the problem, recognize the pattern, pick the right primitive, size thread pools, choose between a lambda, a task class and a shared-state class, how to narrate, and common mistakes.
 
 ---
 
