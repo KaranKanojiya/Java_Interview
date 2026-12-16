@@ -49,8 +49,9 @@ java --enable-preview -cp target/classes interview.level3_multithreading.real_wo
 | 12 | Rate limiter (10 req/s for 50 threads) | token bucket with lazy refill, CAS on `AtomicLong` | why `Semaphore` alone isn't a rate limiter, 20 instances (Redis), `tryAcquire` vs `acquire` | [`TokenBucketRateLimiter`](TokenBucketRateLimiter.java) |
 | 13 | Thread-safe LRU cache | `LinkedHashMap(accessOrder)` + lock → lock striping → Caffeine; stampede protection | `synchronizedMap` enough?, `ConcurrentHashMap + ConcurrentLinkedDeque`? | [`ThreadSafeLruCache`](ThreadSafeLruCache.java) |
 | 14 | Thread-safe singleton (5 ways) | holder idiom / enum; DCL needs `volatile` | why `volatile` in DCL, holder thread-safe without locks, breaking a singleton, Spring scope | [`ThreadSafeSingleton`](ThreadSafeSingleton.java) |
+| 15 | ThreadLocal request context (user/tenant) | `set` → `try { } finally { remove(); }`, capture-and-propagate decorator | pool leaks the previous user (security bug), context lost in `supplyAsync`/`@Async`, stale `InheritableThreadLocal`, `SimpleDateFormat` per thread, leak internals, virtual threads → `ScopedValue` | [`ThreadLocalRequestContext`](ThreadLocalRequestContext.java) |
 
-**Suggested practice order:** #1 Odd/even → #2 ABC → #12 Rate limiter → #11 Bank transfer → #13 LRU → #7 Parallel downloads → #4 Big file → #9 Bulk insert → the rest.
+**Suggested practice order:** #1 Odd/even → #2 ABC → #12 Rate limiter → #11 Bank transfer → #13 LRU → #15 ThreadLocal → #7 Parallel downloads → #4 Big file → #9 Bulk insert → the rest.
 
 ---
 
@@ -80,6 +81,7 @@ java --enable-preview -cp target/classes interview.level3_multithreading.real_wo
 | "two locks", "transfer between accounts" | deadlock avoidance | global lock order / `tryLock(timeout)` | #11 |
 | "shared cache / counter / map" | shared state | `ConcurrentHashMap.compute*`, `LongAdder`, striping, immutability | #13 |
 | "only one instance" | safe publication | holder idiom / enum | #14 |
+| "current user / tenant / trace-id without passing it everywhere" | thread confinement of context | `ThreadLocal` + `finally remove()`; propagate across async hops; `ScopedValue` on Java 21+ | #15 |
 
 ### 3. Pick the right primitive
 
@@ -94,6 +96,7 @@ java --enable-preview -cp target/classes interview.level3_multithreading.real_wo
 | Visited / dedupe set | `ConcurrentHashMap.newKeySet().add()` (returns false if present) | `contains()` then `add()`, which is a race |
 | Hand-off between threads | `BlockingQueue` (**bounded**) | unbounded `LinkedBlockingQueue`, which can cause OOM when consumers are slow |
 | Visibility of a flag across threads | `volatile` | plain field: the other thread may never see the update |
+| Per-thread copy of a non-thread-safe object / request context | `ThreadLocal.withInitial(...)` + `remove()` in `finally` | no `remove()` in a pool causes a leak and wrong-user bugs; prefer immutable objects (`DateTimeFormatter`) or `ScopedValue` |
 
 ### 4. Size the thread pool
 
@@ -169,3 +172,6 @@ class Printer {
 - ❌ Ignoring the `Future` returned from `submit()`, so exceptions disappear silently
 - ❌ Thinking more threads = faster: strict alternation is **slower** than one thread, and CPU-bound work beyond `cores` threads gets no faster
 - ❌ Forgetting `shutdown()`, so the JVM never exits because of non-daemon pool threads
+- ❌ `ThreadLocal.set()` without `remove()` in `finally`: the pool reuses the thread, so the next request sees the previous user and memory leaks
+- ❌ Expecting `ThreadLocal` / `@Transactional` / security context to follow into `supplyAsync`, `@Async`, `parallelStream()`: it doesn't, so propagate it explicitly
+- ❌ Relying on `InheritableThreadLocal` with thread pools: the value is copied only when the thread is created, so it goes stale
