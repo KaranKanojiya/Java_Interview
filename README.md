@@ -9,7 +9,7 @@
 ```
 Level 1  [==========]  Core Java           Mid-Level       30 questions   39 files
 Level 2  [==========]  Java 8 Features     Mid/Senior      20 questions   39 files
-Level 3  [==========]  Multithreading      Senior          25 questions   45 files
+Level 3  [==========]  Multithreading      Senior          25 questions   46 files
 Level 4  [==========]  Java 9-17           Senior/Staff    15 questions   16 files
 Level 5  [==========]  Java 17-21          Staff           15 questions   15 files
 Level 6  [==========]  JVM Internals       Staff/Principal 15 questions   15 files
@@ -108,7 +108,8 @@ src/main/java/interview/
 |   |-- patterns/                         # Producer-Consumer, Deadlock detection/prevention
 |   |-- real_world_problems/              # Odd-even, GB file upload, large PDF, mmap file processing,
 |   |                                     # rate limiter, bulk DB insert, crawler, LRU cache, singleton,
-|   |                                     # deadlock-free transfer, external sort (K-way merge) + prep guide README
+|   |                                     # deadlock-free transfer, external sort (K-way merge), ThreadLocal
+|   |                                     # request context + prep guide README
 |
 |-- level4_java9to17/                     # Modern Java -- Senior/Staff
 |   |-- var_type/                         # Local variable type inference
@@ -975,8 +976,16 @@ Common use cases:
 
 Danger: **Memory leaks** in thread pools -- always call `threadLocal.remove()` after use.
 
+Real-world traps interviewers ask about:
+- **Pool leaks the previous request's user:** a pooled thread keeps request A's value, so request B runs as A (a security bug). Fix: `set` → `try { ... } finally { remove(); }`.
+- **Context lost across async hops:** `supplyAsync`, `@Async` and `parallelStream()` run on other threads, so `get()` returns `null`. Fix: capture the value and re-set it in the worker (Spring `TaskDecorator`, MDC copy).
+- **`InheritableThreadLocal` + pool = stale value:** the value is copied only when the thread is created.
+- **Internals:** `Thread.threadLocals` → `ThreadLocalMap` with a weak key and a **strong value**, so the value lives as long as the thread.
+- **Java 21+:** prefer `ScopedValue` for context passing with virtual threads.
+
 **Code:**
 - [`level3_multithreading/basics/UserContextHolder.java`](src/main/java/interview/level3_multithreading/basics/UserContextHolder.java)
+- [`level3_multithreading/real_world_problems/ThreadLocalRequestContext.java`](src/main/java/interview/level3_multithreading/real_world_problems/ThreadLocalRequestContext.java): leak, async propagation, stale inheritance, `SimpleDateFormat`
 
 ---
 
@@ -1289,7 +1298,7 @@ String result = future.get(); // blocks until done
 
 ### Real-World Multithreading Problems
 
-> 14 scenario problems in four groups: **coordination** (odd/even, ABC, round-robin), **partition → merge** (multi-GB file, external sort, chunked upload, parallel downloads), **pipelines** (large PDF, bulk DB insert, web crawler) and **shared state** (deadlock-free transfer, rate limiter, LRU cache, singleton).
+> 15 scenario problems in four groups: **coordination** (odd/even, ABC, round-robin), **partition → merge** (multi-GB file, external sort, chunked upload, parallel downloads), **pipelines** (large PDF, bulk DB insert, web crawler) and **shared state** (deadlock-free transfer, rate limiter, LRU cache, singleton, ThreadLocal request context).
 
 📘 **Prep guide:** [`level3_multithreading/real_world_problems/README.md`](src/main/java/interview/level3_multithreading/real_world_problems/README.md) has the problem table plus how to clarify the problem, recognize the pattern, pick the right primitive, size thread pools, choose between a lambda, a task class and a shared-state class, how to narrate, and common mistakes.
 
