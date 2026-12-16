@@ -890,6 +890,8 @@ Used when you need to convert primitive stream elements to objects for further o
 > The usual bug is comparing each record with the previous **line** instead of the previous record **of the same key**.
 > Each file has a Streams solution, a loop or single-pass version, edge cases, and **follow-up questions implemented in code**.
 
+📘 **Prep guide:** [`streams/real_world_problems/README.md`](src/main/java/interview/level2_java8/streams/real_world_problems/README.md) covers how to clarify the problem, recognize the pattern, choose between a stream and a loop, choose between a `record`, a class and a separate `PaymentService`-style class, how to narrate, and common mistakes.
+
 | # | Problem | Main technique | Example follow-ups | File |
 |---|---------|---------------|-------------------|------|
 | 1 | Service flapping (every status changes) | `groupingBy` + `IntStream.range` adjacent `allMatch` | multiple instances per service, unsorted input, ≥60% rule, Kafka memory | [`ServiceFlappingDetector`](src/main/java/interview/level2_java8/streams/real_world_problems/ServiceFlappingDetector.java) |
